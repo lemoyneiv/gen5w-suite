@@ -529,6 +529,7 @@ public final class FocusPolicy {
         private long lastBonjourRestartAtMs;
         private long lastAaConnectAtMs;
         private int aaRetryCount;
+        private final java.util.Set<String> aclConnectedPeers = new java.util.HashSet<String>();
 
         public synchronized void noteAaPhone(String addr) {
             String m = normalizeBtMac(addr);
@@ -539,6 +540,29 @@ public final class FocusPolicy {
 
         public synchronized String lastAaPhone() {
             return lastAaPhone;
+        }
+
+        public synchronized void onAclConnected(String addr) {
+            String m = normalizeBtMac(addr);
+            if (!m.isEmpty()) {
+                aclConnectedPeers.add(m);
+            }
+        }
+
+        public synchronized void onAclDisconnected(String addr) {
+            String m = normalizeBtMac(addr);
+            if (!m.isEmpty()) {
+                aclConnectedPeers.remove(m);
+            }
+        }
+
+        public synchronized void onBtOff() {
+            aclConnectedPeers.clear();
+        }
+
+        public synchronized boolean isAclConnected(String addr) {
+            String m = normalizeBtMac(addr);
+            return !m.isEmpty() && aclConnectedPeers.contains(m);
         }
 
         public synchronized void onAaConnected(String wirelessExplorerAddr) {
@@ -617,6 +641,19 @@ public final class FocusPolicy {
                 String resumeBtAddr,
                 String aclConnectedAddr,
                 long nowMs) {
+            return selectAaReconnectTarget(
+                    apState, btState, homeOrParkedHold, resumeMode, resumeBtAddr, aclConnectedAddr, false, nowMs);
+        }
+
+        public synchronized String selectAaReconnectTarget(
+                int apState,
+                int btState,
+                boolean homeOrParkedHold,
+                int resumeMode,
+                String resumeBtAddr,
+                String aclConnectedAddr,
+                boolean targetBtConnected,
+                long nowMs) {
             if (aaUp || cpUp || homeOrParkedHold) return "";
             if (apState != WIFI_AP_STATE_ENABLED || btState != BT_STATE_ON) return "";
 
@@ -633,6 +670,7 @@ public final class FocusPolicy {
                 if (acl.isEmpty() || !acl.equals(candidate)) {
                     return "";
                 }
+                aclConnectedPeers.add(acl);
                 if (lastAaConnectAtMs > 0L && nowMs - lastAaConnectAtMs < AA_CONNECT_COOLDOWN_MS) {
                     return "";
                 }
@@ -642,6 +680,9 @@ public final class FocusPolicy {
                 return candidate;
             }
 
+            if (!targetBtConnected && !aclConnectedPeers.contains(candidate)) {
+                return "";
+            }
             if (!parkedCycle && resumeMode != MODE_ANDROID_AUTO) {
                 return "";
             }
@@ -659,6 +700,30 @@ public final class FocusPolicy {
             lastAaConnectAtMs = Math.max(1L, nowMs);
             return candidate;
         }
+    }
+
+    public static boolean isTargetBtLinkActive(
+            String targetBtAddr,
+            String hfpAddr,
+            String a2dp1Addr,
+            String a2dp2Addr,
+            String connectedAddr,
+            String playingAddr,
+            boolean btConnectWithMe,
+            boolean btConnectWithOther,
+            boolean profileConnected) {
+        String target = normalizeBtMac(targetBtAddr);
+        if (target.isEmpty()) return false;
+        String[] addrs = { hfpAddr, a2dp1Addr, a2dp2Addr, connectedAddr, playingAddr };
+        boolean sawOtherMac = false;
+        for (int i = 0; i < addrs.length; i++) {
+            String m = normalizeBtMac(addrs[i]);
+            if (m.isEmpty()) continue;
+            if (target.equals(m)) return true;
+            sawOtherMac = true;
+        }
+        if (sawOtherMac) return false;
+        return (btConnectWithMe || profileConnected) && !btConnectWithOther;
     }
 
     public static boolean isHomeWifiOrParkedLeaseActiveOnDevice(long nowElapsedMs, String wpaSupplicantProp) {

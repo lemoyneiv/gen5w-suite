@@ -546,7 +546,7 @@ public final class FocusGuard {
         return other;
     }
 
-    private static Object getPpManager() {
+    static Object getPpManager() {
         Object pp = sPpManager;
         if (pp != null) return pp;
         try {
@@ -568,7 +568,7 @@ public final class FocusGuard {
         }
     }
 
-    private static String invokePpString(Object pp, String method) {
+    static String invokePpString(Object pp, String method) {
         try {
             Object r = pp.getClass().getMethod(method).invoke(pp);
             return r instanceof String ? (String) r : "";
@@ -577,7 +577,7 @@ public final class FocusGuard {
         }
     }
 
-    private static boolean invokePpBoolean(Object pp, String method) {
+    static boolean invokePpBoolean(Object pp, String method) {
         try {
             Object r = pp.getClass().getMethod(method).invoke(pp);
             return Boolean.TRUE.equals(r);

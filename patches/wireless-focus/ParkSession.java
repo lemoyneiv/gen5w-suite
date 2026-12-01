@@ -209,6 +209,7 @@ public final class ParkSession {
             try {
                 IntentFilter f = new IntentFilter();
                 f.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+                f.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
                 f.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
                 f.addAction(ACTION_WIFI_AP_STATE_CHANGED);
                 appCtx.registerReceiver(new BroadcastReceiver() {
@@ -220,12 +221,23 @@ public final class ParkSession {
                             BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
                             String addr = dev != null ? dev.getAddress() : null;
                             if (addr != null && !addr.isEmpty()) {
+                                GPM_POLICY.onAclConnected(addr);
                                 scheduleGpmCheck(mod, cl, c, 400L, addr);
                             }
+                        } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(act)) {
+                            BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                            String addr = dev != null ? dev.getAddress() : null;
+                            if (addr != null && !addr.isEmpty()) {
+                                GPM_POLICY.onAclDisconnected(addr);
+                            }
+                            cancelGpmPending();
                         } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(act)) {
                             int st = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
                             if (st == FocusPolicy.BT_STATE_ON) {
                                 scheduleGpmCheck(mod, cl, c, 900L, null);
+                            } else if (st == BluetoothAdapter.STATE_OFF || st == BluetoothAdapter.STATE_TURNING_OFF) {
+                                GPM_POLICY.onBtOff();
+                                cancelGpmPending();
                             }
                         } else if (ACTION_WIFI_AP_STATE_CHANGED.equals(act)) {
                             int st = intent.getIntExtra(EXTRA_WIFI_AP_STATE, -1);
@@ -324,8 +336,13 @@ public final class ParkSession {
         int resumeMode = FocusPolicy.extractProjectionResumeModeOnDevice(now);
         String resumeAddr = FocusPolicy.extractProjectionResumeBtAddrOnDevice(now);
 
+        String candidate = GPM_POLICY.lastAaPhone();
+        if (candidate.isEmpty() && resumeMode == FocusPolicy.MODE_ANDROID_AUTO) {
+            candidate = resumeAddr;
+        }
+        boolean btLinkUp = !candidate.isEmpty() && isTargetBtDeviceConnected(candidate);
         final String target = GPM_POLICY.selectAaReconnectTarget(
-                apState, btState, hold, resumeMode, resumeAddr, aclAddrOrNull, now);
+                apState, btState, hold, resumeMode, resumeAddr, aclAddrOrNull, btLinkUp, now);
         if (target.isEmpty() || !isBondedOrUnknown(target)) {
             return;
         }
@@ -352,6 +369,9 @@ public final class ParkSession {
                     return;
                 }
                 if (readWifiApState(ctx) != FocusPolicy.WIFI_AP_STATE_ENABLED || readBtState() != FocusPolicy.BT_STATE_ON) {
+                    return;
+                }
+                if (!isTargetBtDeviceConnected(target)) {
                     return;
                 }
                 try {
@@ -440,6 +460,41 @@ public final class ParkSession {
         } catch (Throwable ignored) {
             return -1;
         }
+    }
+
+    private static boolean isTargetBtDeviceConnected(String normalizedMac) {
+        if (normalizedMac == null || normalizedMac.isEmpty()) return false;
+        if (GPM_POLICY.isAclConnected(normalizedMac)) {
+            return true;
+        }
+        String hfp = "";
+        String a2dp1 = "";
+        String a2dp2 = "";
+        String conn = "";
+        String play = "";
+        boolean withMe = false;
+        boolean withOther = false;
+        Object pp = FocusGuard.getPpManager();
+        if (pp != null) {
+            hfp = FocusGuard.invokePpString(pp, "getBtHfpConnectDevice");
+            a2dp1 = FocusGuard.invokePpString(pp, "getBtA2dp1ConnectDevice");
+            a2dp2 = FocusGuard.invokePpString(pp, "getBtA2dp2ConnectDevice");
+            conn = FocusGuard.invokePpString(pp, "getConnectedDeviceBtAddress");
+            play = FocusGuard.invokePpString(pp, "getPlayingBtAudioDevice");
+            withMe = FocusGuard.invokePpBoolean(pp, "isBtConnectwithMe");
+            withOther = FocusGuard.invokePpBoolean(pp, "isBtConnectwithOther")
+                    || FocusGuard.invokePpBoolean(pp, "isBtConnectWithOther");
+        }
+        boolean profileConnected = false;
+        try {
+            BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
+            if (bt != null && bt.isEnabled()) {
+                profileConnected = bt.getProfileConnectionState(1) == BluetoothAdapter.STATE_CONNECTED
+                        || bt.getProfileConnectionState(2) == BluetoothAdapter.STATE_CONNECTED;
+            }
+        } catch (Throwable ignored) {}
+        return FocusPolicy.isTargetBtLinkActive(
+                normalizedMac, hfp, a2dp1, a2dp2, conn, play, withMe, withOther, profileConnected);
     }
 
     private static boolean isBondedOrUnknown(String normalizedMac) {

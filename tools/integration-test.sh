@@ -118,16 +118,13 @@ do
         eng install "$z" --from-nemesis
         check "$P: install ${z##*/}" 0 "$rc"
         case "${z##*/}" in
-            01-wireless-carplay-aa.hmgapi.zip)
-                has "$P: ${z##*/} signed by suite v3 author key" \
-                    "author key 8c82dc63-8f40-8543-b2f4-672f57db9d61" "$out" ;;
             02-adb.hmgapi.zip)
                 has "$P: ${z##*/} signed by official VysseCodes key" \
                     "author   VysseCodes (author key 7251ce71-a146-8a1e-958b-dbffc6af7359, on HMG-API's trusted author list)" "$out" ;;
             04-egmp-aa-ev.hmgapi.zip)
                 has "$P: ${z##*/} signed by official AwsomeFox key" \
                     "author key 839375d3-8aea-884a-a9e9-c79964fe5d88" "$out" ;;
-            05-hmgapi-comfort.hmgapi.zip|07-eq-engine.hmgapi.zip)
+            01-wireless-carplay-aa.hmgapi.zip|05-hmgapi-comfort.hmgapi.zip|07-eq-engine.hmgapi.zip)
                 has "$P: ${z##*/} recognized on trusted author list as lemoyneiv" \
                     "author   lemoyneiv (author key 5aa22839-7070-8177-9660-14941b7463c5, on HMG-API's trusted author list)" "$out" ;;
             *)
@@ -146,8 +143,14 @@ do
     check "$P: hmgapi-comfort original author" "lemoyneiv" "$(mod_authors hmgapi-comfort)"
     check "$P: light-vibes authors" "Kyle (dibble9012), lemoyneiv" "$(mod_authors light-vibes)"
     check "$P: eq-engine authors" "alexkozler, lemoyneiv" "$(mod_authors eq-engine)"
-    check "$P: wireless-carplay-aa version 2.2.8" "2.2.8" \
+    check "$P: HMGAPI/FORCE absent on USB stick" "no" \
+        "$([ -e "$UPDATES_DIR/../FORCE" ] && echo yes || echo no)"
+    check "$P: wireless-carplay-aa version 2.2.9" "2.2.9" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    check "$P: adb version 1.0.1" "1.0.1" \
+        "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/adb/mod.json")"
+    check "$P: egmp-aa-ev version 0.8.4" "0.8.4" \
+        "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/egmp-aa-ev/mod.json")"
     check "$P: hmgapi-comfort version 1.1.11" "1.1.11" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/hmgapi-comfort/mod.json")"
     check "$P: light-vibes version 0.7.0" "0.7.0" \

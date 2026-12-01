@@ -251,12 +251,28 @@ public final class FocusPolicyTest {
         check("AA reconnect waits while SoftAP is still enabling (12) or BT is off (10)",
                 "".equals(gpmPol.selectAaReconnectTarget(12, 12, false, 0, "", "", 110_500L))
                         && "".equals(gpmPol.selectAaReconnectTarget(13, 10, false, 0, "", "", 110_500L)));
-        check("AA reconnect fires once SoftAP=13 and BT=12 with no parked lease",
-                "AA:BB:CC:11:22:33".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", 112_000L)));
-        check("AA reconnect enforces cooldown and max 2 attempts when phone is away",
-                "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", 114_000L))
-                        && "AA:BB:CC:11:22:33".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", 118_000L))
-                        && "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", 125_000L)));
+        check("AA reconnect does NOT fire when SoftAP=13 and BT=12 if no phone is connected over BT (prevents WirelessExplorer NPE)",
+                "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", false, 111_000L)));
+        check("AA reconnect fires once SoftAP=13, BT=12, and target phone has an active BT link",
+                "AA:BB:CC:11:22:33".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", true, 112_000L)));
+        check("AA reconnect enforces cooldown and max 2 attempts when BT link is present",
+                "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", true, 114_000L))
+                        && "AA:BB:CC:11:22:33".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", true, 118_000L))
+                        && "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", true, 125_000L)));
+        // ACL arriving while SoftAP is still enabling (12) is remembered and triggers once SoftAP reaches 13
+        gpmPol.onWakeOrUnpark();
+        gpmPol.onAclConnected("aa:bb:cc:11:22:33");
+        check("ACL connected before SoftAP=13 remembered and fires once SoftAP=13",
+                "AA:BB:CC:11:22:33".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", false, 130_000L)));
+        gpmPol.onAclDisconnected("aa:bb:cc:11:22:33");
+        gpmPol.onWakeOrUnpark();
+        check("ACL disconnect clears remembered link so out-of-range wake stays idle",
+                "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", false, 136_000L)));
+        check("isTargetBtLinkActive rejects zero links and household other-phone links, accepts matching HFP/A2DP",
+                !FocusPolicy.isTargetBtLinkActive("AA:BB:CC:11:22:33", "", "", "", "", "", false, false, false)
+                        && !FocusPolicy.isTargetBtLinkActive("AA:BB:CC:11:22:33", "DD:EE:FF:44:55:66", "", "", "", "", true, true, true)
+                        && FocusPolicy.isTargetBtLinkActive("AA:BB:CC:11:22:33", "aa:bb:cc:11:22:33", "", "", "", "", false, false, false)
+                        && FocusPolicy.isTargetBtLinkActive("AA:BB:CC:11:22:33", "", "", "", "", "", false, false, true));
         // Switching to a second phone mid-boot updates RAM-only lastAaPhone without lock-out
         gpmPol.onAaConnected("dd:ee:ff:44:55:66");
         gpmPol.onParkOrShutdown(true);

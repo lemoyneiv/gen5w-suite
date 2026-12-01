@@ -98,7 +98,9 @@ printf '{\n  "updates": false,\n  "overrides": {\n    "ignore_system": ["wireles
 
 # Existing adb & hmgapi-comfort signed by old suite key (should be migrated while preserving settings) +
 # existing egmp-aa-ev already signed by AwsomeFox UUID (should NOT be removed)
-mkdir -p "$R/data/hmgapi/mods/adb/META-HMGAPI" "$R/data/hmgapi/mods/egmp-aa-ev/META-HMGAPI" "$R/data/hmgapi/mods/hmgapi-comfort/META-HMGAPI"
+mkdir -p "$R/data/hmgapi/mods/wireless-carplay-aa/META-HMGAPI" "$R/data/hmgapi/mods/adb/META-HMGAPI" "$R/data/hmgapi/mods/egmp-aa-ev/META-HMGAPI" "$R/data/hmgapi/mods/hmgapi-comfort/META-HMGAPI"
+printf '{"uuid": "8c82dc63-8f40-8543-b2f4-672f57db9d61"}\n' > "$R/data/hmgapi/mods/wireless-carplay-aa/META-HMGAPI/manifest.json"
+printf '{"aa_compass": true, "tbt_standard": true}\n' > "$R/data/hmgapi/settings/wireless-carplay-aa.json"
 printf '{"uuid": "28ad71e0-07c0-8e61-8bf3-380cc71f9280"}\n' > "$R/data/hmgapi/mods/adb/META-HMGAPI/manifest.json"
 printf '{"uuid": "839375d3-8aea-884a-a9e9-c79964fe5d88"}\n' > "$R/data/hmgapi/mods/egmp-aa-ev/META-HMGAPI/manifest.json"
 printf '{"uuid": "28ad71e0-07c0-8e61-8bf3-380cc71f9280"}\n' > "$R/data/hmgapi/mods/hmgapi-comfort/META-HMGAPI/manifest.json"
@@ -115,7 +117,7 @@ mkdir -p "$BIN"
 
 cat > "$R/system/xbin/nemesis" <<EOF
 #!/bin/sh
-echo "nemesis \$*" >> "$T/events.log"
+echo "nemesis [force=\${HMGAPI_FORCE:-unset}] \$*" >> "$T/events.log"
 if [ "\$1" = "uninstall" ]; then
     shift
     [ "\$1" = "--force" ] && shift
@@ -178,17 +180,18 @@ chmod 755 "$USB/NEMESIS.sh"
 sh "$USB/NEMESIS.sh" >/dev/null
 
 EVENTS=$(cat "$T/events.log")
-has "uninstalled HMG Leafia Plus (wireless.carplay.aa)" "nemesis uninstall wireless.carplay.aa" "$EVENTS"
-has "uninstalled carplay.wifi.audio" "nemesis uninstall carplay.wifi.audio" "$EVENTS"
-has "uninstalled leafia.custom by id" "nemesis uninstall leafia.custom" "$EVENTS"
-has "uninstalled evergreen.tweaks by id" "nemesis uninstall evergreen.tweaks" "$EVENTS"
-has "uninstalled old.projection.helper by Evergreen name" "nemesis uninstall old.projection.helper" "$EVENTS"
-has "uninstalled enhanced.projection" "nemesis uninstall enhanced.projection" "$EVENTS"
-has "uninstalled standalone eqengine NEMESIS package" "nemesis uninstall eqengine" "$EVENTS"
+hasnt "usb/NEMESIS.sh does NOT export global HMGAPI_FORCE=1" "[force=1]" "$EVENTS"
+has "uninstalled HMG Leafia Plus (wireless.carplay.aa)" "nemesis [force=unset] uninstall wireless.carplay.aa" "$EVENTS"
+has "uninstalled carplay.wifi.audio" "nemesis [force=unset] uninstall carplay.wifi.audio" "$EVENTS"
+has "uninstalled leafia.custom by id" "nemesis [force=unset] uninstall leafia.custom" "$EVENTS"
+has "uninstalled evergreen.tweaks by id" "nemesis [force=unset] uninstall evergreen.tweaks" "$EVENTS"
+has "uninstalled old.projection.helper by Evergreen name" "nemesis [force=unset] uninstall old.projection.helper" "$EVENTS"
+has "uninstalled enhanced.projection" "nemesis [force=unset] uninstall enhanced.projection" "$EVENTS"
+has "uninstalled standalone eqengine NEMESIS package" "nemesis [force=unset] uninstall eqengine" "$EVENTS"
 has "uninstalled orphaned standalone com.eqengine.app APK" "pm-uninstall com.eqengine.app" "$EVENTS"
-hasnt "did NOT uninstall hmgapi core" "nemesis uninstall hmgapi " "$EVENTS"
-hasnt "did NOT uninstall hmgapi.wireless-carplay-aa" "nemesis uninstall hmgapi.wireless-carplay-aa" "$EVENTS"
-hasnt "did NOT uninstall unrelated.utility" "nemesis uninstall unrelated.utility" "$EVENTS"
+hasnt "did NOT uninstall hmgapi core" "nemesis [force=unset] uninstall hmgapi " "$EVENTS"
+hasnt "did NOT uninstall hmgapi.wireless-carplay-aa" "nemesis [force=unset] uninstall hmgapi.wireless-carplay-aa" "$EVENTS"
+hasnt "did NOT uninstall unrelated.utility" "nemesis [force=unset] uninstall unrelated.utility" "$EVENTS"
 check "hmgapi.wireless-carplay-aa still present" "yes" "$([ -f "$R/data/nemesis/apps/hmgapi.wireless-carplay-aa/NEMESIS.data" ] && echo yes || echo no)"
 check "unrelated.utility still present" "yes" "$([ -f "$R/data/nemesis/apps/unrelated.utility/NEMESIS.data" ] && echo yes || echo no)"
 
@@ -202,6 +205,8 @@ check "reset Zygote boot guard starts counter to 0" "0" "$(cat "$R/data/hmgapi/h
 check "removed /data/hmgapi/hook/disable" "no" "$([ -e "$R/data/hmgapi/hook/disable" ] && echo yes || echo no)"
 check "created /data/hmgapi/hook/enable" "yes" "$([ -f "$R/data/hmgapi/hook/enable" ] && echo yes || echo no)"
 has "removed legacy leafia-helper mod from /data/hmgapi/mods" "hmgapid engine remove leafia-helper --from-nemesis" "$EVENTS"
+has "migrated v1.1.24 wireless-carplay-aa to trusted lemoyneiv UUID" "hmgapid engine remove wireless-carplay-aa --from-nemesis" "$EVENTS"
+check "preserved wireless-carplay-aa.json user settings across migration" '{"aa_compass": true, "tbt_standard": true}' "$(cat "$R/data/hmgapi/settings/wireless-carplay-aa.json")"
 has "migrated old suite-signed adb to official VysseCodes UUID" "hmgapid engine remove adb --from-nemesis" "$EVENTS"
 has "migrated hmgapi-comfort author key cleanly" "hmgapid engine remove hmgapi-comfort --from-nemesis" "$EVENTS"
 has "uninstalled old-cert dev.lemoyne.comfort APK on migration" "pm-uninstall dev.lemoyne.comfort" "$EVENTS"
