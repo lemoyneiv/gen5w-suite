@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.7.8) from
-`alexkozler/Gen5W-EQ-Engine` @ `2feb050` for inclusion in `Gen5W-Suite`:
+prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.8.2) from
+`alexkozler/Gen5W-EQ-Engine` @ `b0640a2` for inclusion in `Gen5W-Suite`:
 
 1. Native Gen5W Home Screen launcher tile (`icons/icon*.png` via `mkicon.sh`) +
    ★ Custom button (`provides.star_key`) + HMG-API `mod.json` (`id: "eq-engine"`).
 2. Zero-fork early `hmgapid` `"start": "boot"` fast-path bind-mount (< 10 ms via
-   `/system/build.prop` + `verified_fw` stamp) + early-boot (`T_MOUNT < 10 s`)
-   `mediaserver` reload safety net so `libeqengine.so` and `vhq_load` activate
-   deterministically on every cold boot.
+   `/system/build.prop` + `verified_fw` stamp + `real_path` LivePatch symlink-farm
+   resolution) + early-boot (`T_MOUNT < 10 s`) `mediaserver` reload safety net so
+   `libeqengine.so` and `vhq_load` activate deterministically on every cold boot.
 3. Silent parked wake dormancy (`is_silent_parked_wake` via `/dev/.openlink-bt`
    and `hmgapid vehicle power doors.closed`): zero `EqService`, `act.sh keep`,
    `logcat`, or `Hold.java` `AudioTrack` wake during locked-cabin dark wakes.
@@ -21,7 +21,8 @@ prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.7.8) from
    `resampler.log` `logcat` capture.
 6. HMG-API lifecycle & master-switch cleanliness (`act.sh on`/`off` via
    `hmgapid service-restart/stop` + `SIGTERM`/`SIGINT` unmount traps in
-   `boot.sh` and `act.sh keep_loop`) + 100% `check-scripts.sh` compliance.
+   `boot.sh` and `act.sh keep_loop`, including zygote mount-namespace CarPlay EQ
+   unmount) + 100% `check-scripts.sh` compliance.
 """
 
 import hashlib
@@ -123,13 +124,10 @@ def patch_native_and_app(repo: Path) -> None:
         "CarPlayEq.java tmpfs paths",
     )
 
-    # 3. app/src/com/eqengine/app/MainActivity.java: bump VERSION to 0.7.8 & read /dev/eqengine
+    # 3. app/src/com/eqengine/app/MainActivity.java: verify VERSION 0.8.2 & read /dev/eqengine
     main_java = repo / "app/src/com/eqengine/app/MainActivity.java"
-    replace_exact(
-        main_java,
-        '    static final String VERSION = "0.7.7";',
-        '    static final String VERSION = "0.7.8";',
-        "MainActivity.java VERSION 0.7.8",
+    assert '    static final String VERSION = "0.8.2";' in main_java.read_text(encoding="utf-8"), (
+        "Expected MainActivity.java VERSION 0.8.2"
     )
     replace_exact(
         main_java,
@@ -166,15 +164,10 @@ def patch_native_and_app(repo: Path) -> None:
         "Root.java nemesis binary fallback",
     )
 
-    # 5. app/AndroidManifest.xml: bump to 0.7.8 + add app icon + DEFAULT & LAUNCHER categories
+    # 5. app/AndroidManifest.xml: verify 0.8.2 + add app icon + DEFAULT & LAUNCHER categories
     manifest = repo / "app/AndroidManifest.xml"
-    replace_exact(
-        manifest,
-        '    android:versionCode="26"\n'
-        '    android:versionName="0.7.7">',
-        '    android:versionCode="27"\n'
-        '    android:versionName="0.7.8">',
-        "AndroidManifest.xml version 0.7.8",
+    assert '    android:versionCode="31"\n    android:versionName="0.8.2">' in manifest.read_text(encoding="utf-8"), (
+        "Expected AndroidManifest.xml version 0.8.2 (versionCode 31)"
     )
     replace_exact(
         manifest,
@@ -210,23 +203,15 @@ def patch_native_and_app(repo: Path) -> None:
     )
 
     nemesis_data = repo / "pkg/NEMESIS.data"
-    replace_exact(
-        nemesis_data,
-        "package-version=0.7.7",
-        "package-version=0.7.8",
-        "pkg/NEMESIS.data version 0.7.8",
+    assert "package-version=0.8.2" in nemesis_data.read_text(encoding="utf-8"), (
+        "Expected pkg/NEMESIS.data package-version=0.8.2"
     )
 
 
 def patch_act_sh(repo: Path) -> None:
     act = repo / "pkg/bin/act.sh"
 
-    replace_exact(
-        act,
-        "VER=0.7.7",
-        "VER=0.7.8",
-        "act.sh VER 0.7.8",
-    )
+    assert "VER=0.8.2" in act.read_text(encoding="utf-8"), "Expected act.sh VER=0.8.2"
 
     # 1. Configure RAM tmpfs /dev/eqengine for AF_F, HOLD_D, HAL_TMP, CPW_D, SHARE_D
     replace_exact(
@@ -514,14 +499,9 @@ def patch_act_sh(repo: Path) -> None:
 def patch_boot_sh(repo: Path) -> None:
     boot = repo / "pkg/bin/boot.sh"
 
-    replace_exact(
-        boot,
-        "VER=0.7.7",
-        "VER=0.7.8",
-        "boot.sh VER 0.7.8",
-    )
+    assert "VER=0.8.2" in boot.read_text(encoding="utf-8"), "Expected boot.sh VER=0.8.2"
 
-    # 1. Configure RAM tmpfs, MOD_DIR self-bootstrap, zero-fork build.prop + verified_fw fast-path mount, HMGAPID, RUNWAY_WAIT, and CAP_MAX
+    # 1. Configure RAM tmpfs, MOD_DIR self-bootstrap, BUILD_PROP + FW_STAMP, HMGAPID, RUNWAY_WAIT, and CAP_MAX
     replace_exact(
         boot,
         'MOUNT=mount\n'
@@ -593,7 +573,18 @@ def patch_boot_sh(repo: Path) -> None:
         '    _mst=""\n'
         '    [ -f $S/mod_stamp ] && read -r _mst < $S/mod_stamp\n'
         '    [ -n "$_fwp" ] && FW_STAMP="$_fwp:$_mst"\n'
-        'fi\n'
+        'fi',
+        "boot.sh early self-bootstrap and RAM tmpfs setup",
+    )
+
+    # 1b. Zero-fork build.prop + verified_fw fast-path mount right after real_path() so LivePatch farms are resolved too
+    replace_exact(
+        boot,
+        '    [ -n "$RP" ] || RP=/\n'
+        '}',
+        '    [ -n "$RP" ] || RP=/\n'
+        '}\n'
+        '\n'
         'FAST_MOUNTED=0\n'
         'if [ -n "$FW_STAMP" ] && [ -f $S/verified_fw ] && [ ! -f $S/fresh_install ] && [ ! -f $S/disabled ] && [ ! -f $VENDOR ] && [ -f $LIB ] && [ -f $OURS ]; then\n'
         '    _vfw=""\n'
@@ -618,12 +609,13 @@ def patch_boot_sh(repo: Path) -> None:
         '                esac\n'
         '            fi\n'
         '        fi\n'
+        '        real_path $TARGET\n'
         '        _fm_mnt=0\n'
         '        while read _fmd _fmm _fmr; do\n'
-        '            [ "$_fmm" = "$TARGET" ] && _fm_mnt=1\n'
+        '            [ "$_fmm" = "$RP" ] && _fm_mnt=1\n'
         '        done < $PROC/mounts\n'
         '        if [ $_fstr -lt 2 ] && [ $_fm_mnt = 0 ]; then\n'
-        '            if $MOUNT -o bind $OURS $TARGET; then\n'
+        '            if $MOUNT -o bind $OURS $RP; then\n'
         '                FAST_MOUNTED=1\n'
         '                read _fua _fur < $PROC/uptime\n'
         '                T_MOUNT=$_fua\n'
@@ -655,7 +647,7 @@ def patch_boot_sh(repo: Path) -> None:
         '        fi\n'
         '    fi\n'
         'fi',
-        "boot.sh early self-bootstrap, zero-fork fast-path mount, and RAM tmpfs setup",
+        "boot.sh zero-fork build.prop + verified_fw + real_path fast-path mount",
     )
 
     # 2. Keep default IDLE_AFTER=8 (past SoundSettingApp / ModeManager.isBlockMedia), and add stop_keeper_and_hold + sync_app_owner + silent-wake & runway helpers
@@ -833,7 +825,8 @@ def patch_boot_sh(repo: Path) -> None:
     )
     replace_exact(
         boot,
-        '        if $MOUNT -o bind $OURS $TARGET; then\n'
+        '        real_path $TARGET\n'
+        '        if $MOUNT -o bind $OURS $RP; then\n'
         '            up_at\n'
         '            T_MOUNT=$UP_AT\n'
         '            snap_ms\n'
@@ -842,7 +835,8 @@ def patch_boot_sh(repo: Path) -> None:
         '        fi\n'
         '    fi\n'
         'fi',
-        '        if $MOUNT -o bind $OURS $TARGET; then\n'
+        '        real_path $TARGET\n'
+        '        if $MOUNT -o bind $OURS $RP; then\n'
         '            up_at\n'
         '            T_MOUNT=$UP_AT\n'
         '            snap_ms\n'
@@ -865,7 +859,7 @@ def patch_boot_sh(repo: Path) -> None:
         "boot.sh clear verified_fw on post-mount mismatch",
     )
 
-    # 3. Update resampler.log capture to use $RES_LOG/$RES_PID on tmpfs + 30s CAP_MAX auto-stop
+    # 3. Update resampler.log capture to use $RES_LOG/$RES_PID on tmpfs + CAP_MAX auto-stop
     replace_exact(
         boot,
         'stop_capture() {\n'
@@ -993,17 +987,17 @@ def patch_boot_sh(repo: Path) -> None:
         '        CAP_DONE=$MSPID\n'
         '    fi\n'
         '}',
-        "boot.sh tmpfs resampler.log + 30s cap",
+        "boot.sh tmpfs resampler.log + CAP_MAX cap",
     )
 
-    # 4. Add unmount of CarPlay layer + on_term SIGTERM/SIGINT trap (cleanup only when mod is disabled/removed)
+    # 4. Add unmount of CarPlay layer (root + zygote mount namespace) + on_term SIGTERM/SIGINT trap
     replace_exact(
         boot,
         'unmount_all() {\n'
         '    lab_off\n'
         '    _i=0\n'
         '    while mounted && ours $TARGET $OURS && [ $_i -lt 5 ]; do\n'
-        '        umount $TARGET\n'
+        '        umount $RP\n'
         '        _i=$((_i + 1))\n'
         '        mounted && sleep 1\n'
         '    done\n'
@@ -1011,8 +1005,10 @@ def patch_boot_sh(repo: Path) -> None:
         '    return 0\n'
         '}',
         'unmount_cpw() {\n'
-        '    _cpt=${EQE_TEST_ROOT:-}/system/lib/libCarPlayAndroid.so\n'
+        '    _cpt_raw=${EQE_TEST_ROOT:-}/system/lib/libCarPlayAndroid.so\n'
         '    _cpf=$D/lib/eqe_cpwatch.so\n'
+        '    real_path "$_cpt_raw"\n'
+        '    _cpt=$RP\n'
         '    _ci=0\n'
         '    while [ $_ci -lt 4 ]; do\n'
         '        _cm=0\n'
@@ -1023,13 +1019,30 @@ def patch_boot_sh(repo: Path) -> None:
         '        umount "$_cpt" 2>/dev/null || { [ -x $D/bin/eqe_lab ] && $D/bin/eqe_lab umount "$_cpt" > /dev/null 2>&1; }\n'
         '        _ci=$((_ci + 1))\n'
         '    done\n'
+        '    _cpz=$(zygote_pid)\n'
+        '    if [ -n "$_cpz" ] && [ -x $D/bin/eqe_lab ] && [ -f $PROC/$_cpz/mounts ]; then\n'
+        '        real_path "$_cpt_raw" $PROC/$_cpz/root\n'
+        '        _cptz=$RP\n'
+        '        _um=/system/bin/umount\n'
+        '        [ -x "$_um" ] || _um=$(command -v umount 2>/dev/null)\n'
+        '        _ci=0\n'
+        '        while [ $_ci -lt 4 ]; do\n'
+        '            _cm=0\n'
+        '            while read _cd _cmnt _cr; do\n'
+        '                [ "$_cmnt" = "$_cptz" ] && _cm=1\n'
+        '            done < $PROC/$_cpz/mounts\n'
+        '            [ $_cm = 1 ] && ours "$PROC/$_cpz/root$_cptz" "$_cpf" || break\n'
+        '            [ -n "$_um" ] && $D/bin/eqe_lab ns $_cpz $_um "$_cptz" > /dev/null 2>&1 || $D/bin/eqe_lab ns $_cpz $D/bin/eqe_lab umount "$_cptz" > /dev/null 2>&1\n'
+        '            _ci=$((_ci + 1))\n'
+        '        done\n'
+        '    fi\n'
         '}\n'
         '\n'
         'unmount_all() {\n'
         '    lab_off\n'
         '    _i=0\n'
         '    while mounted && ours $TARGET $OURS && [ $_i -lt 5 ]; do\n'
-        '        umount $TARGET\n'
+        '        umount $RP\n'
         '        _i=$((_i + 1))\n'
         '        mounted && sleep 1\n'
         '    done\n'
@@ -1142,10 +1155,12 @@ def patch_boot_sh(repo: Path) -> None:
         '    # Android\'s zygote, to tell a framework restart from an audio server crash (looked up again\n'
         '    # only while not known)\n'
         '    [ -z "$ZYPID" ] && ZYPID=$(zygote_pid)\n'
+        '    [ -n "$ZYPID" ] && [ "$FX_FARM" != "$ZYPID" ] && fx_farm_check\n'
         '    cap_check',
         '    # Android\'s zygote, to tell a framework restart from an audio server crash (looked up again\n'
         '    # only while not known)\n'
         '    [ -z "$ZYPID" ] && ZYPID=$(zygote_pid)\n'
+        '    [ -n "$ZYPID" ] && [ "$FX_FARM" != "$ZYPID" ] && fx_farm_check\n'
         '    if is_silent_parked_wake; then\n'
         '        if [ $SILENT_DORMANT = 0 ]; then\n'
         '            SILENT_DORMANT=1\n'
@@ -1264,14 +1279,14 @@ def create_hmgapi_mod_scaffold(repo: Path, hmgapi_dir: Path) -> None:
     mod_json = {
         "id": "eq-engine",
         "name": "EQ Engine",
-        "version": "0.7.8",
+        "version": "0.8.2",
         "hmgapi": ">=1.1.1",
         "authors": ["alexkozler", "lemoyneiv"],
         "license": "GPL-2.0-only",
         "repo": "https://github.com/alexkozler/Gen5W-EQ-Engine",
         "description": (
-            "System-wide 10-band parametric and 5-band graphic equalizer, CarPlay TinyALSA audio EQ, "
-            "very-high-quality sinc resampler tables, and lossless 48 kHz I2S output switcher for Gen5W head units."
+            "System-wide 10-band graphic and 20-band parametric equalizer with ISO 226 Loudness, "
+            "Positional Sound, CarPlay TinyALSA EQ, VHQ sinc resampler tables, and lossless 48 kHz output for Gen5W."
         ),
         "live": True,
         "nemesis_conflicts": ["eqengine"],
@@ -1369,6 +1384,7 @@ W="$HERE/build-hmg"
 rm -rf "$W"
 mkdir -p "$W/classes" "$W/dex" "$W/res" "$HERE/eq-engine/app" "$HERE/eq-engine/lib" "$HERE/eq-engine/conf" "$HERE/eq-engine/bin"
 
+python3 "$HERE/tools/loudness/iso226_presets.py" --check "$HERE/app/src/com/eqengine/app/Loudness.java"
 "$BT/aapt2" compile --dir "$HERE/app/res" -o "$W/res/res.zip"
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/app/AndroidManifest.xml" \\
     --min-sdk-version 19 --target-sdk-version 19 --no-auto-version \\
@@ -1412,7 +1428,7 @@ chmod 755 "$HERE/eq-engine/bin/"* "$HERE/eq-engine/open.sh"
 
 # Deterministic mod_stamp across staged payload so boot.sh fast-paths normal boots in <15ms
 STAMP=$(cd "$HERE/eq-engine" && sha256sum lib/*.so conf/* bin/* | sha256sum | cut -d' ' -f1)
-echo "0.7.8-$STAMP" > "$HERE/eq-engine/lib/mod_stamp"
+echo "0.8.2-$STAMP" > "$HERE/eq-engine/lib/mod_stamp"
 
 echo "== 3. Running EQ Engine ASan/UBSan C filter, VHQ resampler, CarPlay watch & shell suites =="
 export ASAN_OPTIONS=detect_leaks=0
@@ -1424,7 +1440,7 @@ sh "$HERE/native/cpwtest/run.sh"
 EQE_CAR="$HERE/car-files" bash "$HERE/tests/boot/run.sh" dash
 sh "$HERE/test-hmgapi.sh"
 
-echo "== 4. Checking HMG-API points, head-unit shell commands & signing eq-engine 0.7.8 =="
+echo "== 4. Checking HMG-API points, head-unit shell commands & signing eq-engine 0.8.2 =="
 python3 "$HMGAPI_SDK/bin/check-points.py" "$HERE/eq-engine"
 sh "$HMGAPI_SDK/bin/check-scripts.sh" "$HERE/eq-engine"
 PKG_OUT=$(OUT="$HERE/out" sh "$HMGAPI_SDK/bin/mkmodpkg.sh" "$HERE/eq-engine" "$HMGAPI_KEY")
@@ -1433,9 +1449,9 @@ SIGNED_ZIP=$(echo "$PKG_OUT" | tail -1)
 OUT="$HERE/out" sh "$HMGAPI_SDK/bin/mknemesismod.sh" "$SIGNED_ZIP"
 
 mkdir -p "$HERE/dist"
-cp "$SIGNED_ZIP" "$HERE/dist/eq-engine-v0.7.8.hmgapi.zip"
-cp "$HERE/out/dist/eq-engine-0.7.8-nemesis-package.zip" "$HERE/dist/eq-engine-v0.7.8-nemesis-package.zip"
-python3 - "$HERE/eq-engine/open.sh" "$HERE/dist/eq-engine-v0.7.8-nemesis-package.zip" <<'PY'
+cp "$SIGNED_ZIP" "$HERE/dist/eq-engine-v0.8.2.hmgapi.zip"
+cp "$HERE/out/dist/eq-engine-0.8.2-nemesis-package.zip" "$HERE/dist/eq-engine-v0.8.2-nemesis-package.zip"
+python3 - "$HERE/eq-engine/open.sh" "$HERE/dist/eq-engine-v0.8.2-nemesis-package.zip" <<'PY'
 import sys, zipfile
 open_bytes = open(sys.argv[1], "rb").read()
 pkg = sys.argv[2]
@@ -1470,6 +1486,8 @@ for ic in icon.png icon_night.png icon_disabled.png icon_disabled_night.png; do
     check "eq-engine launcher tile $ic exists" yes "$(test -f "$M/icons/$ic" && echo yes || echo no)"
 done
 DEX_STRINGS=$(unzip -p "$M/app/EQEngine.apk" classes.dex | strings)
+has "EQEngine.apk embeds version 0.8.2" "0.8.2" "$DEX_STRINGS"
+has "EQEngine.apk includes VolumeWatch loudness listener" "VolumeWatch" "$DEX_STRINGS"
 has "EQEngine.apk uses tmpfs /dev/eqengine/cpw/live.bin" "/dev/eqengine/cpw/live.bin" "$DEX_STRINGS"
 has "EQEngine.apk uses tmpfs /dev/eqengine/share/cp_eq.bin" "/dev/eqengine/share/cp_eq.bin" "$DEX_STRINGS"
 has "EQEngine.apk reads tmpfs /dev/eqengine/resampler.log" "/dev/eqengine/resampler.log" "$DEX_STRINGS"
@@ -1494,8 +1512,8 @@ has "vehicle readings power & doors.closed registered" "power" "$(cat "$R/data/h
 has "vehicle reading doors.closed registered" "doors.closed" "$(cat "$R/data/hmgapi/state/vehicle.txt")"
 has "boot service scheduled in services.txt" "eq-engine boot root boot yes script bin/boot.sh" "$(cat "$R/data/hmgapi/state/services.txt")"
 
-# 3. Verify silent parked wake dormancy, cold-boot 12s runway deferral, 30s logcat cap, hmgapid act.sh on, SIGTERM unmount,
-#    zero-fork build.prop + verified_fw fast-path mount, and early cold-boot mediaserver reload
+# 3. Verify silent parked wake dormancy, cold-boot 12s runway deferral, logcat cap, hmgapid act.sh on, SIGTERM unmount,
+#    zero-fork build.prop + verified_fw + LivePatch symlink-farm fast-path mount, and early cold-boot mediaserver reload
 SROOT="$T/sim"
 mkdir -p "$SROOT/system/etc" "$SROOT/vendor/etc" "$SROOT/data/eqengine/lib" "$SROOT/data/eqengine/conf" \\
          "$SROOT/data/eqengine/bin" "$SROOT/dev" "$SROOT/proc/sys/kernel/random" "$SROOT/proc/net" "$T/stubs"
@@ -1521,7 +1539,7 @@ EOF
 cat > "$T/stubs/mount" <<EOF
 #!/bin/sh
 n=0; [ -f "$T/md5.log" ] && n=\\$(wc -l < "$T/md5.log" | tr -d ' ')
-echo "mount_md5_before=\\$n" >> "$T/mount_fast.log"
+echo "mount_md5_before=\\$n target=\\$4" >> "$T/mount_fast.log"
 cp "\\$4" "\\$4.orig" && cp "\\$3" "\\$4" && echo "none \\$4 none rw 0 0" >> "$SROOT/proc/mounts"
 EOF
 cat > "$T/stubs/umount" <<EOF
@@ -1605,6 +1623,7 @@ while [ $i -lt 50 ] && ! grep -q "silent parked wake detected" "$SROOT/data/eqen
     i=$((i + 1))
 done
 has "silent parked wake logged dormancy" "silent parked wake detected" "$(cat "$SROOT/data/eqengine/state/events.log")"
+has "boot.sh wrote version=0.8.2 in status" "version=0.8.2" "$(cat "$SROOT/data/eqengine/state/status")"
 check "silent parked wake did NOT start EqService" "no" "$(test -f "$T/am.log" && echo yes || echo no)"
 check "silent parked wake did NOT start 48 kHz keeper" "no" "$(test -f "$T/keeper.log" && echo yes || echo no)"
 check "silent parked wake did NOT start logcat" "no" "$(test -f "$T/logcat.log" && echo yes || echo no)"
@@ -1658,7 +1677,7 @@ PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_HMGAPID="$T/stubs/hmgap
     sh "$M/bin/act.sh" on >/dev/null
 has "act.sh on restarted eq-engine boot via hmgapid" "hmgapid service-restart eq-engine boot" "$(cat "$T/hmgapid.log")"
 
-# 3e. Verify zero-fork build.prop + verified_fw fast-path mount (0 pre-mount md5 forks) & OTA firmware-change refusal
+# 3e. Verify zero-fork build.prop + verified_fw fast-path mount (including NEMESIS 1.17 LivePatch symlink farm!) & OTA firmware-change refusal
 printf 'ro.build.fingerprint=Hyundai/NEEV23/260507\\nro.build.version.incremental=260507\\n' > "$SROOT/system/build.prop"
 cp "$M/lib/mod_stamp" "$SROOT/data/eqengine/state/mod_stamp"
 echo "3.10 1.00" > "$SROOT/proc/uptime"
@@ -1680,6 +1699,9 @@ check "first boot recorded verified_fw stamp" "yes" "$(test -s "$SROOT/data/eqen
 has "first boot ran 2 pre-mount md5 checks" "mount_md5_before=2" "$(cat "$T/mount_fast.log")"
 
 "$T/stubs/umount" "$SROOT/system/etc/audio_effects.conf"
+mkdir -p "$SROOT/stock-farm/etc"
+mv "$SROOT/system/etc/audio_effects.conf" "$SROOT/stock-farm/etc/audio_effects.conf"
+ln -s "$SROOT/stock-farm/etc/audio_effects.conf" "$SROOT/system/etc/audio_effects.conf"
 rm -f "$T/md5.log" "$T/mount_fast.log" "$SROOT/data/eqengine/state/events.log"
 echo "3.05 1.00" > "$SROOT/proc/uptime"
 echo "boot-fw-2" > "$SROOT/proc/sys/kernel/random/boot_id"
@@ -1695,9 +1717,11 @@ while [ $i -lt 60 ] && ! grep -q "confirmed good" "$SROOT/data/eqengine/state/ev
 done
 kill -TERM "$BPID" 2>/dev/null || true
 wait "$BPID" 2>/dev/null || true
-has "second boot fast-mounted with ZERO pre-mount md5 forks" "mount_md5_before=0" "$(cat "$T/mount_fast.log")"
+has "second boot fast-mounted through LivePatch symlink farm with ZERO pre-mount md5 forks" "mount_md5_before=0 target=$SROOT/stock-farm/etc/audio_effects.conf" "$(cat "$T/mount_fast.log")"
 
-"$T/stubs/umount" "$SROOT/system/etc/audio_effects.conf"
+"$T/stubs/umount" "$SROOT/stock-farm/etc/audio_effects.conf"
+rm -f "$SROOT/system/etc/audio_effects.conf"
+mv "$SROOT/stock-farm/etc/audio_effects.conf" "$SROOT/system/etc/audio_effects.conf"
 printf 'ro.build.fingerprint=Hyundai/NEEV23/270101\\nro.build.version.incremental=270101\\n' > "$SROOT/system/build.prop"
 echo "# ota changed stock list" >> "$SROOT/system/etc/audio_effects.conf"
 echo "3.20 1.00" > "$SROOT/proc/uptime"
@@ -1751,7 +1775,7 @@ R=$1
 EQE_CAR=$2
 SH=dash
 ACT=$R/eq-engine/bin/act.sh
-eval "$(sed -n '6,223p;330,642p' "$R/tests/act/run.sh")"
+eval "$(sed -n '6,/^rc() { cat \$T\/rc; }$/p; /^CAR=\${EQE_CAR/,/^ost()/p' "$R/tests/act/run.sh")"
 labsetup
 rm -f "$T/playing"; "$T/stubs/asound"
 echo "bootX 5056" > "$LS/late_list"
@@ -1802,7 +1826,7 @@ def patch_boot_test_speedup(repo: Path) -> None:
 
 
 def prepare_eq_engine(repo: Path, hmgapi_dir: Path) -> None:
-    print("== Preparing eq-engine 0.7.8 (on alexkozler/Gen5W-EQ-Engine @ 2feb050)")
+    print("== Preparing eq-engine 0.8.2 (on alexkozler/Gen5W-EQ-Engine @ b0640a2)")
     reconstruct_stock_audio_effects(repo)
     patch_native_and_app(repo)
     patch_act_sh(repo)

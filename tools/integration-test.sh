@@ -151,11 +151,11 @@ do
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/adb/mod.json")"
     check "$P: egmp-aa-ev version 0.8.4" "0.8.4" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/egmp-aa-ev/mod.json")"
-    check "$P: hmgapi-comfort version 1.1.11" "1.1.11" \
+    check "$P: hmgapi-comfort version 1.2.0" "1.2.0" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/hmgapi-comfort/mod.json")"
     check "$P: light-vibes version 0.7.0" "0.7.0" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/light-vibes/mod.json")"
-    check "$P: eq-engine version 0.7.8" "0.7.8" \
+    check "$P: eq-engine version 0.8.2" "0.8.2" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/eq-engine/mod.json")"
 
     # Plan across ALL mods simultaneously (verify pre-seeded hmgapi-openlink causes 0 warnings before OpenLink is installed)
@@ -249,11 +249,11 @@ with zipfile.ZipFile(matches[-1]) as z:
     print(json.loads(z.read("mod.json"))["version"])
 PY
 )
-    echo "== Standalone Comfort (${CVER}), Light Vibes (0.7.0) & EQ Engine (0.7.8) package verification =="
+    echo "== Standalone Comfort (${CVER}), Light Vibes (0.7.0) & EQ Engine (0.8.2) package verification =="
     for spec in \
         "hmgapi-comfort:${CVER}" \
         "light-vibes:0.7.0" \
-        "eq-engine:0.7.8"
+        "eq-engine:0.8.2"
     do
         mid=${spec%:*}
         mver=${spec#*:}
@@ -291,11 +291,18 @@ with zipfile.ZipFile(f"{d}/{mid}-v{ver}-hmgapi-usb.zip") as z:
     assert f"HMGAPI/updates/{mid}-v{ver}.zip" in z.namelist(), z.namelist()
 with zipfile.ZipFile(f"{d}/{mid}-v{ver}-nemesis-usb.zip") as outer:
     assert "NEMESIS.data" in outer.namelist(), outer.namelist()
-    inner_bytes = outer.read(f"packages/hmgapi.{mid}.zip")
+    if mid == "hmgapi-comfort":
+        inner_bytes = outer.read("packages/comfort.gen5w.zip")
+    else:
+        inner_bytes = outer.read(f"packages/hmgapi.{mid}.zip")
 with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
     ndata = inner.read("NEMESIS.data").decode("utf-8")
     assert 'models="any"' in ndata, ndata
-    assert 'depends="hmgapi@>=1.' in ndata, ndata
+    if mid == "hmgapi-comfort":
+        assert "id=comfort.gen5w" in ndata, ndata
+        assert 'depends="!coldstart.heat,!local.hkmc.factory82"' in ndata, ndata
+    else:
+        assert 'depends="hmgapi@>=1.' in ndata, ndata
 print("ok")
 PY
 )

@@ -50,8 +50,8 @@ mkdir -p "$R/data/nemesis/apps" \
          "$USB/packages" \
          "$USB/HMGAPI/updates"
 
-# Populate legacy NEMESIS packages that MUST be uninstalled (including standalone eqengine)
-for p in wireless.carplay.aa carplay.wifi.audio leafia.custom evergreen.tweaks aa.dpi wireless.projection enhanced.projection eqengine; do
+# Populate legacy NEMESIS packages that MUST be uninstalled (including standalone eqengine & comfort.gen5w)
+for p in wireless.carplay.aa carplay.wifi.audio leafia.custom evergreen.tweaks aa.dpi wireless.projection enhanced.projection eqengine comfort.gen5w; do
     mkdir -p "$R/data/nemesis/apps/$p"
     printf '[nemesis]\nid=%s\nname=Test %s\n' "$p" "$p" > "$R/data/nemesis/apps/$p/NEMESIS.data"
 done
@@ -188,6 +188,7 @@ has "uninstalled evergreen.tweaks by id" "nemesis [force=unset] uninstall evergr
 has "uninstalled old.projection.helper by Evergreen name" "nemesis [force=unset] uninstall old.projection.helper" "$EVENTS"
 has "uninstalled enhanced.projection" "nemesis [force=unset] uninstall enhanced.projection" "$EVENTS"
 has "uninstalled standalone eqengine NEMESIS package" "nemesis [force=unset] uninstall eqengine" "$EVENTS"
+has "uninstalled standalone comfort.gen5w NEMESIS package" "nemesis [force=unset] uninstall comfort.gen5w" "$EVENTS"
 has "uninstalled orphaned standalone com.eqengine.app APK" "pm-uninstall com.eqengine.app" "$EVENTS"
 hasnt "did NOT uninstall hmgapi core" "nemesis [force=unset] uninstall hmgapi " "$EVENTS"
 hasnt "did NOT uninstall hmgapi.wireless-carplay-aa" "nemesis [force=unset] uninstall hmgapi.wireless-carplay-aa" "$EVENTS"

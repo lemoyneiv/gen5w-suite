@@ -7,7 +7,7 @@
 #   dist/gen5w-suite-usb.zip                 One-tap NEMESIS execute USB stick (recommended)
 #   dist/gen5w-suite-nemesis-store-usb.zip   Interactive NEMESIS USB Package Store stick (type=list)
 #   dist/gen5w-suite-hmgapi-updates-usb.zip  HMG-API Updates stick (HMGAPI/updates/*.zip)
-#   dist/standalone/*.zip                    Standalone Comfort (1.1.11), Light Vibes (0.7.0) & EQ Engine (0.7.8)
+#   dist/standalone/*.zip                    Standalone Comfort (1.2.0), Light Vibes (0.7.0) & EQ Engine (0.8.2)
 #   dist/mods/*.zip                          Individual signed HMG-API + NEMESIS packages
 #   dist/SHA256SUMS                          SHA-256 checksums
 set -e
@@ -56,8 +56,8 @@ if [ ! -e "$HOME/.hmgapi" ] && [ "$KEY_DIR" != "$HOME/.hmgapi" ]; then
 fi
 
 CORE_APP_KEY="$KEY_DIR/hmgapi-core-app.p12"
-if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "1.1.1-rc.25" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-1.1.1-rc.25-nemesis-package.zip" ]; then
-    echo "== Building HMG-API Core 1.1.1-rc.25 & Mod SDK =="
+if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "1.1.1-rc.26" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-1.1.1-rc.26-nemesis-package.zip" ]; then
+    echo "== Building HMG-API Core 1.1.1-rc.26 & Mod SDK =="
     (cd "$HMGAPI" && HMGAPI_KEY="$CORE_APP_KEY" ./build.sh && ./build.sh sdk && sh tools/mkinstallers.sh)
 fi
 HMGAPI_SDK=${HMGAPI_SDK:-$HMGAPI/out/sdk}
@@ -67,7 +67,7 @@ export HMGAPI_FLOOR_POINTS="$HMGAPI_SDK/points.txt"
 # 2. Fetch (or reuse cached) mod repositories at pinned commits + official upstream releases
 CACHE_DIR=${MOD_CACHE_DIR:-$SUITE_ROOT/.cache/upstream}
 REL_CACHE=${RELEASE_CACHE_DIR:-$SUITE_ROOT/.cache/releases}
-mkdir -p "$CACHE_DIR" "$REL_CACHE/adb" "$REL_CACHE/egmp" "$REL_CACHE/sdk"
+mkdir -p "$CACHE_DIR" "$REL_CACHE/adb" "$REL_CACHE/egmp" "$REL_CACHE/sdk" "$REL_CACHE/comfort"
 
 fetch_upstream() {
     name=$1
@@ -155,9 +155,9 @@ PY
 }
 
 WIRELESS_SHA=5997f7ecf16d355a71a9e556b05d5f52f539ff4b
-COMFORT_SHA=32b5209e628cc533a55ea966996313699f19be6f
+COMFORT_SHA=c2cb025b89adb2fa27301aa3d6e545fa10fabe02
 LIGHT_VIBES_SHA=dc0704927920e43882f84bc35ef87dbb6eeed9c6
-EQ_ENGINE_SHA=2feb050ebc63aaf1aeca10d136b5a7bb0add1002
+EQ_ENGINE_SHA=b0640a2d1bf8074a46ba8c988639d2e8c9838f0a
 ADB_TAG=v1.0.1
 ADB_VER=1.0.1
 ADB_UUID=7251ce71-a146-8a1e-958b-dbffc6af7359
@@ -167,9 +167,7 @@ EGMP_UUID=839375d3-8aea-884a-a9e9-c79964fe5d88
 LEGACY_SUITE_UUID=28ad71e0-07c0-8e61-8bf3-380cc71f9280
 SUITE_V2_UUID=5aa22839-7070-8177-9660-14941b7463c5
 AADPI_REL_SHA=60ffccd21822a4334080329a4bdf4a30ffc82bb5b5d600f5aee2c68514866a17
-COMFORT_REL_SHA=d01dfcc8dc4a1cffeab7cee84533a7a681666dcb0a28769bbd4edcc9624f3ac2
 LIGHT_VIBES_REL_SHA=027724010e5ca198b086f5d49afb7d137efd40af6c3f3271dd2b30be4cc5e641
-EQ_REL_SHA=fb901a9c892f2a34af5aab13f500a959f9c2876b83eb3727e64952305960dce9
 
 fetch_upstream hmgapi-wireless-cp-aa https://github.com/lemoyneiv/hmgapi-wireless-cp-aa.git "$WIRELESS_SHA"
 fetch_upstream hmg-aa-dpi            https://github.com/eliotwass/hmg-aa-dpi.git           4222625d25e2776f926cf372ff3220fc3ec6d20c
@@ -193,6 +191,18 @@ fetch_release_asset AwsomeFox/egmp-aa-ev-hmg-api "$EGMP_TAG" "egmp-aa-ev-${EGMP_
 fetch_release_asset AwsomeFox/egmp-aa-ev-hmg-api "$EGMP_TAG" "egmp-aa-ev-${EGMP_VER}-nemesis-package.zip" \
     b75b72c944adea5ac81b43192136056b8a590f98f1e52d9c08a99c87677c87ea \
     "$REL_CACHE/egmp/egmp-aa-ev-${EGMP_VER}-nemesis-package.zip"
+fetch_release_asset lemoyneiv/hmgapi-comfort v1.2.0 hmgapi-comfort-v1.2.0.zip \
+    49f0783081e1c58df81870fff179d5cf712b8159d0a1c116a0a073be6355ed66 \
+    "$REL_CACHE/comfort/hmgapi-comfort-v1.2.0.zip"
+fetch_release_asset lemoyneiv/hmgapi-comfort v1.2.0 hmgapi-comfort-v1.2.0-hmgapi-usb.zip \
+    33d41b37fce3019a04983a42d72dd8ccad9151fb3fbad286fec2630dd1066778 \
+    "$REL_CACHE/comfort/hmgapi-comfort-v1.2.0-hmgapi-usb.zip"
+fetch_release_asset lemoyneiv/hmgapi-comfort v1.2.0 hmgapi-comfort-v1.2.0-nemesis-package.zip \
+    2f43b98e62b1e55ec6eeedeb0c6094338b7f7836baef967479102ad81869767c \
+    "$REL_CACHE/comfort/hmgapi-comfort-v1.2.0-nemesis-package.zip"
+fetch_release_asset lemoyneiv/hmgapi-comfort v1.2.0 hmgapi-comfort-v1.2.0-nemesis-usb.zip \
+    609176ffe6655aba25ed0964f33d190c5394cf2db8040f575bc445aa417b08e1 \
+    "$REL_CACHE/comfort/hmgapi-comfort-v1.2.0-nemesis-usb.zip"
 
 WORK_SRC="$SUITE_ROOT/out/work-src"
 rm -rf "$SUITE_ROOT/out" "$SUITE_ROOT/dist"
@@ -295,16 +305,34 @@ unzip -q "$REL_CACHE/sdk/hmgapi-mod-sdk-1.1.0.zip" -d "$WORK_SRC/sdk-1.1.0"
     HMGAPI_SDK="$WORK_SRC/sdk-1.1.0" env -u HMGAPI_FLOOR_POINTS sh ./build.sh
 )
 COMFORT_HMG="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}.zip"
-COMFORT_NEM="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}-nemesis-package.zip"
-if [ -f "$REL_CACHE/suite-signed/hmgapi-comfort-v${CVER}.hmgapi.zip" ] && \
-   echo "${COMFORT_REL_SHA}  $REL_CACHE/suite-signed/hmgapi-comfort-v${CVER}.hmgapi.zip" | sha256sum -c - >/dev/null 2>&1; then
-    verify_official_mod "$REL_CACHE/suite-signed/hmgapi-comfort-v${CVER}.hmgapi.zip" "$SUITE_V2_UUID"
-    COMFORT_HMG="$REL_CACHE/suite-signed/hmgapi-comfort-v${CVER}.hmgapi.zip"
-    COMFORT_NEM="$REL_CACHE/suite-signed/hmgapi-comfort-v${CVER}-nemesis-package.zip"
+COMFORT_STANDALONE_HMG_USB="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}-hmgapi-usb.zip"
+COMFORT_STANDALONE_NEM_PKG="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}-nemesis-package.zip"
+COMFORT_STANDALONE_NEM_USB="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}-nemesis-usb.zip"
+if [ -f "$REL_CACHE/comfort/hmgapi-comfort-v${CVER}.zip" ]; then
+    verify_official_mod "$REL_CACHE/comfort/hmgapi-comfort-v${CVER}.zip" "$SUITE_V2_UUID"
+    COMFORT_HMG="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}.zip"
+    COMFORT_STANDALONE_HMG_USB="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-hmgapi-usb.zip"
+    COMFORT_STANDALONE_NEM_PKG="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-nemesis-package.zip"
+    COMFORT_STANDALONE_NEM_USB="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-nemesis-usb.zip"
 fi
-cp "$COMFORT_HMG" "$SUITE_ROOT/dist/mods/hmgapi-comfort-v${CVER}.hmgapi.zip"
-cp "$COMFORT_NEM" "$SUITE_ROOT/dist/mods/hmgapi-comfort-v${CVER}-nemesis-package.zip"
-wrap_standalone_usb "hmgapi-comfort" "$CVER" "$COMFORT_HMG" "$COMFORT_NEM" "$SUITE_ROOT/dist/standalone"
+sh "$HMGAPI_SDK/bin/mknemesismod.sh" "$COMFORT_HMG"
+COMFORT_SUITE_NEM="$SUITE_ROOT/out/dist/hmgapi-comfort-${CVER}-nemesis-package.zip"
+python3 - "$WORK_SRC/hmgapi-comfort/hmgapi-comfort/open.sh" "$COMFORT_SUITE_NEM" <<'PY'
+import sys, zipfile
+open_bytes = open(sys.argv[1], "rb").read()
+pkg = sys.argv[2]
+with zipfile.ZipFile(pkg, "r") as z:
+    items = [(i, z.read(i)) for i in z.infolist()]
+with zipfile.ZipFile(pkg, "w") as z:
+    for info, data in items:
+        z.writestr(info, open_bytes if info.filename == "bin/open.sh" else data)
+PY
+cp "$COMFORT_HMG"       "$SUITE_ROOT/dist/mods/hmgapi-comfort-v${CVER}.hmgapi.zip"
+cp "$COMFORT_SUITE_NEM" "$SUITE_ROOT/dist/mods/hmgapi-comfort-v${CVER}-nemesis-package.zip"
+cp "$COMFORT_HMG"                "$SUITE_ROOT/dist/standalone/hmgapi-comfort-v${CVER}.hmgapi.zip"
+cp "$COMFORT_STANDALONE_HMG_USB" "$SUITE_ROOT/dist/standalone/hmgapi-comfort-v${CVER}-hmgapi-usb.zip"
+cp "$COMFORT_STANDALONE_NEM_PKG" "$SUITE_ROOT/dist/standalone/hmgapi-comfort-v${CVER}-nemesis-package.zip"
+cp "$COMFORT_STANDALONE_NEM_USB" "$SUITE_ROOT/dist/standalone/hmgapi-comfort-v${CVER}-nemesis-usb.zip"
 
 echo ""
 echo "=================================================================="
@@ -336,7 +364,7 @@ cp "$LV_HMG" "$SUITE_ROOT/dist/mods/light-vibes-v${LVVER}.hmgapi.zip"
 cp "$LV_NEM" "$SUITE_ROOT/dist/mods/light-vibes-v${LVVER}-nemesis-package.zip"
 wrap_standalone_usb "light-vibes" "$LVVER" "$LV_HMG" "$LV_NEM" "$SUITE_ROOT/dist/standalone"
 
-EQVER=0.7.8
+EQVER=0.8.2
 echo ""
 echo "=================================================================="
 echo " STEP 6c: Building, Testing & Signing eq-engine ${EQVER} (Gen5W-EQ-Engine)"
@@ -347,12 +375,6 @@ echo "=================================================================="
 )
 EQ_HMG="$WORK_SRC/Gen5W-EQ-Engine/dist/eq-engine-v${EQVER}.hmgapi.zip"
 EQ_NEM="$WORK_SRC/Gen5W-EQ-Engine/dist/eq-engine-v${EQVER}-nemesis-package.zip"
-if [ -f "$REL_CACHE/suite-signed/eq-engine-v${EQVER}.hmgapi.zip" ] && \
-   echo "${EQ_REL_SHA}  $REL_CACHE/suite-signed/eq-engine-v${EQVER}.hmgapi.zip" | sha256sum -c - >/dev/null 2>&1; then
-    verify_official_mod "$REL_CACHE/suite-signed/eq-engine-v${EQVER}.hmgapi.zip" "$SUITE_V2_UUID"
-    EQ_HMG="$REL_CACHE/suite-signed/eq-engine-v${EQVER}.hmgapi.zip"
-    EQ_NEM="$REL_CACHE/suite-signed/eq-engine-v${EQVER}-nemesis-package.zip"
-fi
 cp "$EQ_HMG" "$SUITE_ROOT/dist/mods/eq-engine-v${EQVER}.hmgapi.zip"
 cp "$EQ_NEM" "$SUITE_ROOT/dist/mods/eq-engine-v${EQVER}-nemesis-package.zip"
 wrap_standalone_usb "eq-engine" "$EQVER" "$EQ_HMG" "$EQ_NEM" "$SUITE_ROOT/dist/standalone"
@@ -453,8 +475,8 @@ published=${TODAY}
 
 [package.7]
 path=packages/hmgapi.eq-engine.zip
-name=EQ Engine (${EQVER} Home Screen Tile + 48 kHz + CarPlay EQ)
-short-desc=System 10-band parametric / 5-band graphic EQ, CarPlay audio EQ, VHQ resampler & 48 kHz output
+name=EQ Engine (${EQVER} Home Screen Tile + Loudness + 48 kHz + CarPlay EQ)
+short-desc=10-band graphic / 20-band parametric EQ, Loudness, Positional Sound, CarPlay EQ, VHQ & 48 kHz
 published=${TODAY}
 EOF
 

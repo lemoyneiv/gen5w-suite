@@ -2,11 +2,11 @@
 # Gen5W Suite Unified One-Tap Installer (executed by NEMESIS USB Handler as root).
 #
 # 1. Uninstalls legacy/competing standalone NEMESIS packages if installed.
-# 2. Installs or updates HMG-API Core 1.1.1-rc.25 (Home Wi-Fi + BLE + VehicleHub + QuickBoot + FastStart).
+# 2. Installs or updates HMG-API Core 1.1.1-rc.26 (Home Wi-Fi + BLE + VehicleHub + QuickBoot + FastStart).
 # 3. Verifies/enables the car's hook map (260507 + 260903) and pre-grants
 #    owner permissions for comfort and EV preconditioning commands.
 # 4. Installs all signed suite mods (preserving existing user settings across
-#    author-key migrations and migrating standalone eqengine presets), seeds
+#    author-key migrations and migrating standalone eqengine/comfort settings), seeds
 #    hmgapi-openlink into overrides.allow_cellular, and runs a single atomic
 #    `hmgapid engine apply`.
 # 5. Syncs mod APKs and NEMESIS Manager package listings, then prompts for one
@@ -66,7 +66,7 @@ NEMESIS=/system/xbin/nemesis
 
 toast "Gen5W Suite: installing HMG-API + mods (please wait ~30s)..."
 
-# Preserve standalone NEMESIS eqengine presets & converter settings before uninstalling eqengine
+# Preserve standalone NEMESIS eqengine presets & comfort.gen5w settings before uninstalling
 rm -rf /data/hmgapi/eqengine-migrate
 if [ -d /data/eqengine/settings ] && [ ! -f "$USB/HMGAPI/RESET_SETTINGS" ]; then
     mkdir -p /data/hmgapi/eqengine-migrate
@@ -76,6 +76,12 @@ if [ -d /data/eqengine/settings ] && [ ! -f "$USB/HMGAPI/RESET_SETTINGS" ]; then
         cp "$eqf" "/data/hmgapi/eqengine-migrate/${eqf##*/}"
     done
     msg "Backed up existing EQ Engine presets/settings to /data/hmgapi/eqengine-migrate"
+fi
+if [ -f /data/nemesis/apps/comfort.gen5w/state/settings.json ] && [ ! -f /data/hmgapi/settings/hmgapi-comfort.json ] && [ ! -f "$USB/HMGAPI/RESET_SETTINGS" ]; then
+    mkdir -p /data/hmgapi/settings
+    cp /data/nemesis/apps/comfort.gen5w/state/settings.json /data/hmgapi/settings/hmgapi-comfort.json
+    chmod 600 /data/hmgapi/settings/hmgapi-comfort.json
+    msg "Migrated standalone comfort.gen5w settings to /data/hmgapi/settings/hmgapi-comfort.json"
 fi
 
 # 1. Remove legacy/competing standalone NEMESIS packages + Leafia/Evergreen precursors cleanly
@@ -91,6 +97,7 @@ for pkg in \
     aa.dpi \
     aa.ev.model \
     coldstart.heat \
+    comfort.gen5w \
     local.hkmc.factory82 \
     hkmc.factory82 \
     wireless.projection \
@@ -164,7 +171,7 @@ if [ "$(getprop sys.boot_completed)" = 1 ]; then
 fi
 rm -rf /data/local/coldstart-heat /data/leafia /data/evergreen >/dev/null 2>&1
 
-# 2. Install or update HMG-API Core 1.1.1-rc.25 via NEMESIS
+# 2. Install or update HMG-API Core 1.1.1-rc.26 via NEMESIS
 if [ -f /data/nemesis/apps/hmgapi/NEMESIS.data ]; then
     msg "Updating HMG-API Core from packages/hmgapi.zip"
     out=$("$NEMESIS" install --update --force --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API update failed: $out"
