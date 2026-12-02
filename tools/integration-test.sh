@@ -145,8 +145,10 @@ do
     check "$P: eq-engine authors" "alexkozler, lemoyneiv" "$(mod_authors eq-engine)"
     check "$P: HMGAPI/FORCE absent on USB stick" "no" \
         "$([ -e "$UPDATES_DIR/../FORCE" ] && echo yes || echo no)"
-    check "$P: wireless-carplay-aa version 2.2.9" "2.2.9" \
+    check "$P: wireless-carplay-aa version 2.2.10" "2.2.10" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    check "$P: wireless-carplay-aa tbt_center_lanes setting (default=False, apply=live)" "False:live" \
+        "$(python3 -c 'import json,sys; s={x["key"]:x for x in json.load(open(sys.argv[1]))["settings"]}["tbt_center_lanes"]; print("%s:%s" % (s["default"], s["apply"]))' "$R/data/hmgapi/mods/wireless-carplay-aa/settings.json")"
     check "$P: adb version 1.0.1" "1.0.1" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/adb/mod.json")"
     check "$P: egmp-aa-ev version 0.8.4" "0.8.4" \
