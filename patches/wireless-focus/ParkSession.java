@@ -46,6 +46,7 @@ public final class ParkSession {
 
     private static volatile Object sGalService;
     private static volatile boolean sGpmReceiverRegistered;
+    private static volatile boolean sInSelfConnect;
     private static volatile Object sCpService;
     private static volatile boolean sDipoReceiverRegistered;
 
@@ -97,6 +98,14 @@ public final class ParkSession {
         };
         mod.hook(cl, "gpm.receiver.destroy", onEnd);
         mod.hook(cl, "gpm.receiver_service.disconnected", onEnd);
+        mod.hook(cl, "gpm.receiver_service.connect_wireless_session", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param p) {
+                if (!sInSelfConnect) {
+                    cancelGpmPending();
+                }
+            }
+        });
 
         ensureGpmReceivers(mod, cl, app.context);
 
@@ -376,11 +385,21 @@ public final class ParkSession {
                 }
                 try {
                     FocusGuard.onAaConnecting(mod, ctx);
-                    Points.call(cl, "gpm.receiver_service.connect_wireless_session", svc, target);
+                    sInSelfConnect = true;
+                    try {
+                        Points.call(cl, "gpm.receiver_service.connect_wireless_session", svc, target);
+                    } finally {
+                        sInSelfConnect = false;
+                    }
                     mod.log("park session: requested wireless Android Auto reconnect");
                     scheduleGpmCheck(mod, cl, ctx, 6500L, null);
                 } catch (Throwable ex) {
-                    mod.error("park session: connect_wireless_session", ex);
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    if (cause instanceof NullPointerException) {
+                        mod.log("park session: wireless SPP handshake already in flight; skipping duplicate connect");
+                    } else {
+                        mod.error("park session: connect_wireless_session", ex);
+                    }
                 }
             }
         };

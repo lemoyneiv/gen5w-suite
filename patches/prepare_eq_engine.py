@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """
-prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.8.2) from
-`alexkozler/Gen5W-EQ-Engine` @ `b0640a2` for inclusion in `Gen5W-Suite`:
+prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.8.4) from
+`alexkozler/Gen5W-EQ-Engine` @ `a3b7104` for inclusion in `Gen5W-Suite`:
 
 1. Native Gen5W Home Screen launcher tile (`icons/icon*.png` via `mkicon.sh`) +
    ★ Custom button (`provides.star_key`) + HMG-API `mod.json` (`id: "eq-engine"`).
 2. Zero-fork early `hmgapid` `"start": "boot"` fast-path bind-mount (< 10 ms via
    `/system/build.prop` + `verified_fw` stamp + `real_path` LivePatch symlink-farm
-   resolution) + early-boot (`T_MOUNT < 10 s`) `mediaserver` reload safety net so
-   `libeqengine.so` and `vhq_load` activate deterministically on every cold boot.
+   resolution), preserving upstream's non-killing `late_list` fallback for rear-camera safety.
 3. Silent parked wake dormancy (`is_silent_parked_wake` via `/dev/.openlink-bt`
-   and `hmgapid vehicle power doors.closed`): zero `EqService`, `act.sh keep`,
-   `logcat`, or `Hold.java` `AudioTrack` wake during locked-cabin dark wakes.
-4. Cold-boot AA/CarPlay runway coordination (`el = 0..12 s`) + `8 s` `IDLE_AFTER`
-   settle past `SoundSettingApp` / `ModeManagerService.isBlockMedia()` (with retry)
-   so `48 kHz` `Hold` succeeds cleanly without touching `AudioFlinger` during AA connect.
+   and `hmgapid vehicle power`): zero `EqService`, `act.sh keep`, `logcat`, or
+   `Hold.java` `AudioTrack` wake during `delay_mode`/`adm`/`off` wakes when PCM is idle.
+4. Immediate `EqService` + `48 kHz` keeper launch at `sys.boot_completed=1` when
+   `power=on` + `-Djava.library.path=/vendor/lib:/system/lib` on `Hold` `app_process`
+   (`AT_SECURE=1` resilience) + `8 s` `IDLE_AFTER` retry past `ModeManagerService.isBlockMedia()`.
 5. Ephemeral `tmpfs` `/dev/eqengine` for high-frequency IPC and scratch files
    (`cpw/live.bin`, `cpw/status.<pid>`, `share/cp_eq.bin`, `af.txt`, `hold/`,
    `r48_hal*.txt`, `resampler.log`, `resampler.pid`) + `45 s` cap on
@@ -113,6 +112,61 @@ def patch_native_and_app(repo: Path) -> None:
         "cpwatch.c CPE_CTL tmpfs",
     )
 
+    # 1b. native/cpwtest/fake_tinyalsa.c: pace play_time against CLOCK_MONOTONIC like real ALSA DMA
+    fake_ta = repo / "native/cpwtest/fake_tinyalsa.c"
+    replace_exact(
+        fake_ta,
+        "#include <string.h>\n#include <unistd.h>\n\nstruct pcm_config {\n"
+        "    unsigned int channels, rate, period_size, period_count;\n"
+        "    int format;\n"
+        "    unsigned int start_threshold, stop_threshold, silence_threshold;\n"
+        "    int avail_min;\n"
+        "};\n\nstruct pcm {\n"
+        "    int ready;\n"
+        "    unsigned int flags;\n"
+        "    struct pcm_config c;\n"
+        "    char error[128];\n"
+        "};",
+        "#include <string.h>\n#include <time.h>\n#include <unistd.h>\n\nstruct pcm_config {\n"
+        "    unsigned int channels, rate, period_size, period_count;\n"
+        "    int format;\n"
+        "    unsigned int start_threshold, stop_threshold, silence_threshold;\n"
+        "    int avail_min;\n"
+        "};\n\nstruct pcm {\n"
+        "    int ready;\n"
+        "    unsigned int flags;\n"
+        "    struct pcm_config c;\n"
+        "    unsigned long long next_ns;\n"
+        "    char error[128];\n"
+        "};",
+        "fake_tinyalsa.c next_ns field",
+    )
+    replace_exact(
+        fake_ta,
+        "static void play_time(struct pcm *pcm, unsigned int count) {\n"
+        "    unsigned int bpf = pcm->c.channels * 2;\n"
+        "    if (bpf && pcm->c.rate) usleep((useconds_t)((unsigned long long)(count / bpf) * 1000000ull / pcm->c.rate));\n"
+        "}",
+        "static void play_time(struct pcm *pcm, unsigned int count) {\n"
+        "    unsigned int bpf = pcm->c.channels * 2;\n"
+        "    if (!bpf || !pcm->c.rate) return;\n"
+        "    struct timespec ts;\n"
+        "    clock_gettime(CLOCK_MONOTONIC, &ts);\n"
+        "    unsigned long long now = (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec;\n"
+        "    unsigned long long dur = (unsigned long long)(count / bpf) * 1000000000ull / pcm->c.rate;\n"
+        "    if (pcm->next_ns == 0 || now > pcm->next_ns + 100000000ull) pcm->next_ns = now;\n"
+        "    pcm->next_ns += dur;\n"
+        "    for (;;) {\n"
+        "        clock_gettime(CLOCK_MONOTONIC, &ts);\n"
+        "        now = (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec;\n"
+        "        if (now >= pcm->next_ns) break;\n"
+        "        unsigned long long rem = pcm->next_ns - now;\n"
+        "        if (rem > 2000000ull) usleep((useconds_t)((rem - 1500000ull) / 1000ull));\n"
+        "    }\n"
+        "}",
+        "fake_tinyalsa.c monotonic play_time",
+    )
+
     # 2. app/src/com/eqengine/app/CarPlayEq.java: matching tmpfs paths
     cpeq_java = repo / "app/src/com/eqengine/app/CarPlayEq.java"
     replace_exact(
@@ -124,10 +178,10 @@ def patch_native_and_app(repo: Path) -> None:
         "CarPlayEq.java tmpfs paths",
     )
 
-    # 3. app/src/com/eqengine/app/MainActivity.java: verify VERSION 0.8.2 & read /dev/eqengine
+    # 3. app/src/com/eqengine/app/MainActivity.java: verify VERSION 0.8.4 & read /dev/eqengine
     main_java = repo / "app/src/com/eqengine/app/MainActivity.java"
-    assert '    static final String VERSION = "0.8.2";' in main_java.read_text(encoding="utf-8"), (
-        "Expected MainActivity.java VERSION 0.8.2"
+    assert '    static final String VERSION = "0.8.4";' in main_java.read_text(encoding="utf-8"), (
+        "Expected MainActivity.java VERSION 0.8.4"
     )
     replace_exact(
         main_java,
@@ -164,10 +218,10 @@ def patch_native_and_app(repo: Path) -> None:
         "Root.java nemesis binary fallback",
     )
 
-    # 5. app/AndroidManifest.xml: verify 0.8.2 + add app icon + DEFAULT & LAUNCHER categories
+    # 5. app/AndroidManifest.xml: verify 0.8.4 + add app icon + DEFAULT & LAUNCHER categories
     manifest = repo / "app/AndroidManifest.xml"
-    assert '    android:versionCode="31"\n    android:versionName="0.8.2">' in manifest.read_text(encoding="utf-8"), (
-        "Expected AndroidManifest.xml version 0.8.2 (versionCode 31)"
+    assert '    android:versionCode="34"\n    android:versionName="0.8.4">' in manifest.read_text(encoding="utf-8"), (
+        "Expected AndroidManifest.xml version 0.8.4 (versionCode 34)"
     )
     replace_exact(
         manifest,
@@ -203,15 +257,15 @@ def patch_native_and_app(repo: Path) -> None:
     )
 
     nemesis_data = repo / "pkg/NEMESIS.data"
-    assert "package-version=0.8.2" in nemesis_data.read_text(encoding="utf-8"), (
-        "Expected pkg/NEMESIS.data package-version=0.8.2"
+    assert "package-version=0.8.4" in nemesis_data.read_text(encoding="utf-8"), (
+        "Expected pkg/NEMESIS.data package-version=0.8.4"
     )
 
 
 def patch_act_sh(repo: Path) -> None:
     act = repo / "pkg/bin/act.sh"
 
-    assert "VER=0.8.2" in act.read_text(encoding="utf-8"), "Expected act.sh VER=0.8.2"
+    assert "VER=0.8.4" in act.read_text(encoding="utf-8"), "Expected act.sh VER=0.8.4"
 
     # 1. Configure RAM tmpfs /dev/eqengine for AF_F, HOLD_D, HAL_TMP, CPW_D, SHARE_D
     replace_exact(
@@ -243,6 +297,22 @@ def patch_act_sh(repo: Path) -> None:
         'HOLD_D=$S/hold',
         'HOLD_D=$RAM/hold',
         "act.sh HOLD_D tmpfs",
+    )
+
+    # Pass -Djava.library.path=/vendor/lib:/system/lib to app_process in hold_start for AT_SECURE=1 resilience
+    replace_exact(
+        act,
+        '    rm -rf $HOLD_D\n'
+        '    mkdir -p $HOLD_D\n'
+        '    CLASSPATH=$_apk $APP_PROCESS /system/bin com.eqengine.app.Hold $HOLD_D $HOLD_MAX "$@" < /dev/null > $HOLD_D/out.txt 2>&1 &\n'
+        '    echo $! > $HOLD_D/pid',
+        '    rm -rf $HOLD_D\n'
+        '    mkdir -p $HOLD_D\n'
+        '    _hvm=""\n'
+        '    [ -z "$EQE_TEST_ROOT" ] && _hvm="-Djava.library.path=/vendor/lib:/system/lib"\n'
+        '    CLASSPATH=$_apk $APP_PROCESS $_hvm /system/bin com.eqengine.app.Hold $HOLD_D $HOLD_MAX "$@" < /dev/null > $HOLD_D/out.txt 2>&1 &\n'
+        '    echo $! > $HOLD_D/pid',
+        "act.sh hold_start -Djava.library.path",
     )
 
     # Guard hold_begin against $S/late_list (never spawn Hold.java when mediaserver missed overlay)
@@ -499,9 +569,9 @@ def patch_act_sh(repo: Path) -> None:
 def patch_boot_sh(repo: Path) -> None:
     boot = repo / "pkg/bin/boot.sh"
 
-    assert "VER=0.8.2" in boot.read_text(encoding="utf-8"), "Expected boot.sh VER=0.8.2"
+    assert "VER=0.8.4" in boot.read_text(encoding="utf-8"), "Expected boot.sh VER=0.8.4"
 
-    # 1. Configure RAM tmpfs, MOD_DIR self-bootstrap, BUILD_PROP + FW_STAMP, HMGAPID, RUNWAY_WAIT, and CAP_MAX
+    # 1. Configure RAM tmpfs, MOD_DIR self-bootstrap, BUILD_PROP + FW_STAMP, HMGAPID, and CAP_MAX
     replace_exact(
         boot,
         'MOUNT=mount\n'
@@ -509,12 +579,10 @@ def patch_boot_sh(repo: Path) -> None:
         'MOUNT=mount\n'
         '[ -z "$EQE_TEST_ROOT" ] && [ -x /system/bin/mount ] && MOUNT=/system/bin/mount\n'
         'RAM=/dev/eqengine\n'
-        'RUNWAY_WAIT=${EQE_RUNWAY_WAIT:-12}\n'
         'CAP_MAX=${EQE_CAP_MAX:-45}\n'
         'HMGAPID_BIN=${EQE_HMGAPID:-}\n'
         'if [ -n "$EQE_TEST_ROOT" ]; then\n'
         '    RAM=${EQE_RAM_DIR:-$S}\n'
-        '    [ -z "$EQE_RUNWAY_WAIT" ] && RUNWAY_WAIT=0\n'
         '    [ -z "$EQE_CAP_MAX" ] && CAP_MAX=0\n'
         'else\n'
         '    [ -z "$HMGAPID_BIN" ] && [ -x /system/bin/hmgapid ] && HMGAPID_BIN=/system/bin/hmgapid\n'
@@ -650,7 +718,7 @@ def patch_boot_sh(repo: Path) -> None:
         "boot.sh zero-fork build.prop + verified_fw + real_path fast-path mount",
     )
 
-    # 2. Keep default IDLE_AFTER=8 (past SoundSettingApp / ModeManager.isBlockMedia), and add stop_keeper_and_hold + sync_app_owner + silent-wake & runway helpers
+    # 2. Keep default IDLE_AFTER=8 (past SoundSettingApp / ModeManager.isBlockMedia), and add stop_keeper_and_hold + sync_app_owner + silent-wake helpers
     replace_exact(
         boot,
         'keep_start() {\n'
@@ -721,96 +789,25 @@ def patch_boot_sh(repo: Path) -> None:
         '    return 1\n'
         '}\n'
         '\n'
-        'proj_connected() {\n'
-        '    for _tf in $PROC/net/tcp $PROC/net/tcp6; do\n'
-        '        [ -f "$_tf" ] || continue\n'
-        '        while read -r _s0 _loc _rem _st _rest; do\n'
-        '            [ "$_st" = 01 ] || continue\n'
-        '            case "$_loc" in\n'
-        '                012BA8C0:*|0131A8C0:*|*012BA8C0:*|*0131A8C0:*) return 0 ;;\n'
-        '            esac\n'
-        '        done < "$_tf"\n'
-        '    done\n'
-        '    return 1\n'
-        '}\n'
-        '\n'
         'is_silent_parked_wake() {\n'
         '    pcm_running && return 1\n'
         '    [ -f ${EQE_TEST_ROOT:-}/dev/.openlink-bt ] && return 0\n'
-        '    [ -f ${EQE_TEST_ROOT:-}/dev/.hmgapi-proj-faststart ] && return 1\n'
         '    [ -n "$HMGAPID_BIN" ] || return 1\n'
-        '    _vo=$($HMGAPID_BIN vehicle power doors.closed 2>/dev/null) || return 1\n'
-        '    _vp=""; _vdc=""\n'
+        '    _vo=$($HMGAPID_BIN vehicle power 2>/dev/null) || return 1\n'
+        '    _vp=""\n'
         '    while read -r _vk _vv _vr; do\n'
         '        case "$_vk" in\n'
         '            power) _vp=$_vv ;;\n'
-        '            doors.closed) _vdc=$_vv ;;\n'
         '        esac\n'
         '    done <<EOF_VEH\n'
         '$_vo\n'
         'EOF_VEH\n'
         '    case "$_vp" in\n'
-        '        delay_mode|adm|preparing_off|off)\n'
-        '            [ "$_vdc" = 1 ] && return 0 ;;\n'
+        '        delay_mode|adm|preparing_off|off) return 0 ;;\n'
         '    esac\n'
         '    return 1\n'
         '}',
-        "boot.sh helpers for keep, silent wake, and runway",
-    )
-
-    # 2b. Add early cold-boot (T_MOUNT < 10 s, boot_completed != 1) mediaserver reload safety net in early_check()
-    replace_exact(
-        boot,
-        '    if [ "$RESULT" = late ] && [ $FRESH = 0 ]; then\n'
-        '        echo "$BID $_ms" > $S/late_list\n'
-        '        chmod 644 $S/late_list\n'
-        '        REASON="effects list overlay applied, but the audio server read its effects list before it: EQ Engine is not active until Android\'s audio is restarted (parked)"\n'
-        '        event "Android\'s audio server ($_ms) read the factory effects list before the overlay was in place: EQ Engine is not active this start. Restart Android audio once (parked); the EQ Engine app offers it"\n'
-        '    fi',
-        '    if [ "$RESULT" = late ] && [ $FRESH = 0 ]; then\n'
-        '        _tm_s=${T_MOUNT%%.*}\n'
-        '        if [ -n "$_tm_s" ] && [ "$_tm_s" -lt 10 ] 2>/dev/null && [ "$(getprop sys.boot_completed)" != 1 ] && ! is_silent_parked_wake; then\n'
-        '            conv_quality\n'
-        '            setprop af.resampler.quality $CONV\n'
-        '            echo "$_tm_s" > $S/expected_restart\n'
-        '            chmod 644 $S/expected_restart\n'
-        '            kill $_ms 2>/dev/null\n'
-        '            _ri=0; _nms=""\n'
-        '            while [ $_ri -lt 5 ]; do\n'
-        '                sleep 1\n'
-        '                _nms=$(ms_pid)\n'
-        '                if [ -n "$_nms" ] && [ "$_nms" != "$_ms" ]; then\n'
-        '                    fx_now $_nms\n'
-        '                    [ "$FX" = ours ] && break\n'
-        '                fi\n'
-        '                _ri=$((_ri + 1))\n'
-        '            done\n'
-        '            if [ -n "$_nms" ] && [ "$_nms" != "$_ms" ]; then\n'
-        '                rm -f $S/late_list $S/expected_restart\n'
-        '                RESULT=reloaded_early\n'
-        '                {\n'
-        '                    echo "boot_id=$BID"\n'
-        '                    echo "step_start=$T_START"\n'
-        '                    echo "step_process=$T_PROC"\n'
-        '                    echo "overlay_at=$T_MOUNT"\n'
-        '                    echo "checked_at=$T_CHECK"\n'
-        '                    echo "audio_server_pid=$_nms"\n'
-        '                    echo "audio_server_start=$MS_START"\n'
-        '                    echo "loaded_at_overlay=$FX_AT"\n'
-        '                    echo "result=$RESULT"\n'
-        '                    echo "fresh_install=$FRESH"\n'
-        '                } > $S/boot_timing\n'
-        '                chmod 644 $S/boot_timing\n'
-        '                event "early cold-boot audio server ($_ms) read factory effects list before overlay at ${T_MOUNT} s; reloaded as pid $_nms before Android boot completed (EQ Engine active)"\n'
-        '                return 0\n'
-        '            fi\n'
-        '        fi\n'
-        '        echo "$BID $_ms" > $S/late_list\n'
-        '        chmod 644 $S/late_list\n'
-        '        REASON="effects list overlay applied, but the audio server read its effects list before it: EQ Engine is not active until Android\'s audio is restarted (parked)"\n'
-        '        event "Android\'s audio server ($_ms) read the factory effects list before the overlay was in place: EQ Engine is not active this start. Restart Android audio once (parked); the EQ Engine app offers it"\n'
-        '    fi',
-        "boot.sh early_check mediaserver reload safety net",
+        "boot.sh helpers for keep and silent parked wake",
     )
 
     # 2c. Skip standard pre-mount md5 block when FAST_MOUNTED=1, and write/clear $S/verified_fw
@@ -1143,9 +1140,7 @@ def patch_boot_sh(repo: Path) -> None:
         'LASTCH=0\n'
         'LAB_GRACE=0\n'
         'CR48_AT=0\n'
-        'BC_AT=""\n'
         'SILENT_DORMANT=0\n'
-        'RUNWAY_NOTED=0\n'
         'while :; do',
         "boot.sh loop state variables",
     )
@@ -1219,45 +1214,36 @@ def patch_boot_sh(repo: Path) -> None:
         '        [ -f $S/resampler.log.1 ] && chmod 644 $S/resampler.log.1\n'
         '    fi\n'
         '    write_status\n'
+        '    # Start the EQ service as soon as Android has started and status is written (unless dormant in a silent parked wake).\n'
         '    if [ "$(getprop sys.boot_completed)" = 1 ]; then\n'
-        '        [ -z "$BC_AT" ] && BC_AT=$NOW\n'
         '        sync_app_owner\n'
-        '    fi\n'
-        '    # Start the EQ service only after status is written, when NOT in a silent parked wake,\n'
-        '    # and after the cold-boot AA/CarPlay connection runway (AA/CP TCP up, audio RUNNING, or +12 s).\n'
-        '    if [ $SILENT_DORMANT = 0 ] && [ -n "$BC_AT" ]; then\n'
-        '        _runway_ready=0\n'
-        '        if [ $RUNWAY_WAIT -le 0 ] || [ $BC_AT -ge 60 ] || [ $((NOW - BC_AT)) -ge $RUNWAY_WAIT ] || pcm_running || proj_connected; then\n'
-        '            _runway_ready=1\n'
-        '        elif [ $RUNWAY_NOTED = 0 ]; then\n'
-        '            RUNWAY_NOTED=1\n'
-        '            event "deferring EqService and 48 kHz keeper for up to ${RUNWAY_WAIT} s cold-boot AA/CarPlay runway"\n'
-        '        fi\n'
-        '        if [ $SVC_STARTED = 0 ] && [ $_runway_ready = 1 ]; then\n'
-        '            SVC_STARTED=1\n'
-        '            LASTWD=$NOW\n'
-        '            _am_out=$(flat $(am startservice -n $SVC 2>&1))\n'
-        '            event "Android has started; starting the EQ service: $_am_out"\n'
-        '            if keep_alive; then\n'
-        '                event "48 kHz output keeper still running (pid $_kp): kept"\n'
-        '            else\n'
-        '                keep_start\n'
-        '                event "48 kHz output keeper started"\n'
-        '            fi\n'
-        '            write_status\n'
-        '        elif [ $SVC_STARTED = 1 ] && [ $((NOW - LASTWD)) -ge 60 ]; then\n'
-        '            LASTWD=$NOW\n'
-        '            if [ -z "$(app_running)" ]; then\n'
-        '                _am_re=$(flat $(am startservice -n $SVC 2>&1))\n'
-        '                event "the EQ service was not running; starting it again: $_am_re"\n'
-        '            fi\n'
-        '            if ! keep_alive; then\n'
-        '                keep_start\n'
-        '                event "the 48 kHz output keeper was not running; started it again"\n'
+        '        if [ $SILENT_DORMANT = 0 ]; then\n'
+        '            if [ $SVC_STARTED = 0 ]; then\n'
+        '                SVC_STARTED=1\n'
+        '                LASTWD=$NOW\n'
+        '                _am_out=$(flat $(am startservice -n $SVC 2>&1))\n'
+        '                event "Android has started; starting the EQ service: $_am_out"\n'
+        '                if keep_alive; then\n'
+        '                    event "48 kHz output keeper still running (pid $_kp): kept"\n'
+        '                else\n'
+        '                    keep_start\n'
+        '                    event "48 kHz output keeper started"\n'
+        '                fi\n'
+        '                write_status\n'
+        '            elif [ $((NOW - LASTWD)) -ge 60 ]; then\n'
+        '                LASTWD=$NOW\n'
+        '                if [ -z "$(app_running)" ]; then\n'
+        '                    _am_re=$(flat $(am startservice -n $SVC 2>&1))\n'
+        '                    event "the EQ service was not running; starting it again: $_am_re"\n'
+        '                fi\n'
+        '                if ! keep_alive; then\n'
+        '                    keep_start\n'
+        '                    event "the 48 kHz output keeper was not running; started it again"\n'
+        '                fi\n'
         '            fi\n'
         '        fi\n'
         '    fi',
-        "boot.sh silent-wake + 12s cold-boot AA/CarPlay runway service start",
+        "boot.sh immediate EqService and keeper start on boot_completed",
     )
 
 
@@ -1279,7 +1265,7 @@ def create_hmgapi_mod_scaffold(repo: Path, hmgapi_dir: Path) -> None:
     mod_json = {
         "id": "eq-engine",
         "name": "EQ Engine",
-        "version": "0.8.2",
+        "version": "0.8.4",
         "hmgapi": ">=1.1.1",
         "authors": ["alexkozler", "lemoyneiv"],
         "license": "GPL-2.0-only",
@@ -1384,12 +1370,14 @@ W="$HERE/build-hmg"
 rm -rf "$W"
 mkdir -p "$W/classes" "$W/dex" "$W/res" "$HERE/eq-engine/app" "$HERE/eq-engine/lib" "$HERE/eq-engine/conf" "$HERE/eq-engine/bin"
 
+python3 "$HERE/tests/meta/check_meta.py" "$HERE/pkg/NEMESIS.data"
+python3 "$HERE/tests/lang/check_lang.py" "$HERE"
 python3 "$HERE/tools/loudness/iso226_presets.py" --check "$HERE/app/src/com/eqengine/app/Loudness.java"
 "$BT/aapt2" compile --dir "$HERE/app/res" -o "$W/res/res.zip"
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/app/AndroidManifest.xml" \\
     --min-sdk-version 19 --target-sdk-version 19 --no-auto-version \\
     --java "$W/gen" -o "$W/base.apk" "$W/res/res.zip"
-javac --release 8 -Xlint:-options -nowarn -cp "$ANDROID_JAR" -d "$W/classes" \\
+javac --release 8 -encoding UTF-8 -Xlint:-options -nowarn -cp "$ANDROID_JAR" -d "$W/classes" \\
     $(find "$HERE/app/src" "$W/gen" -name '*.java' | sort)
 "$BT/d8" --release --min-api 19 --lib "$ANDROID_JAR" --output "$W/dex" \\
     $(find "$W/classes" -name '*.class' | sort)
@@ -1428,7 +1416,7 @@ chmod 755 "$HERE/eq-engine/bin/"* "$HERE/eq-engine/open.sh"
 
 # Deterministic mod_stamp across staged payload so boot.sh fast-paths normal boots in <15ms
 STAMP=$(cd "$HERE/eq-engine" && sha256sum lib/*.so conf/* bin/* | sha256sum | cut -d' ' -f1)
-echo "0.8.2-$STAMP" > "$HERE/eq-engine/lib/mod_stamp"
+echo "0.8.4-$STAMP" > "$HERE/eq-engine/lib/mod_stamp"
 
 echo "== 3. Running EQ Engine ASan/UBSan C filter, VHQ resampler, CarPlay watch & shell suites =="
 export ASAN_OPTIONS=detect_leaks=0
@@ -1440,7 +1428,7 @@ sh "$HERE/native/cpwtest/run.sh"
 EQE_CAR="$HERE/car-files" bash "$HERE/tests/boot/run.sh" dash
 sh "$HERE/test-hmgapi.sh"
 
-echo "== 4. Checking HMG-API points, head-unit shell commands & signing eq-engine 0.8.2 =="
+echo "== 4. Checking HMG-API points, head-unit shell commands & signing eq-engine 0.8.4 =="
 python3 "$HMGAPI_SDK/bin/check-points.py" "$HERE/eq-engine"
 sh "$HMGAPI_SDK/bin/check-scripts.sh" "$HERE/eq-engine"
 PKG_OUT=$(OUT="$HERE/out" sh "$HMGAPI_SDK/bin/mkmodpkg.sh" "$HERE/eq-engine" "$HMGAPI_KEY")
@@ -1449,9 +1437,9 @@ SIGNED_ZIP=$(echo "$PKG_OUT" | tail -1)
 OUT="$HERE/out" sh "$HMGAPI_SDK/bin/mknemesismod.sh" "$SIGNED_ZIP"
 
 mkdir -p "$HERE/dist"
-cp "$SIGNED_ZIP" "$HERE/dist/eq-engine-v0.8.2.hmgapi.zip"
-cp "$HERE/out/dist/eq-engine-0.8.2-nemesis-package.zip" "$HERE/dist/eq-engine-v0.8.2-nemesis-package.zip"
-python3 - "$HERE/eq-engine/open.sh" "$HERE/dist/eq-engine-v0.8.2-nemesis-package.zip" <<'PY'
+cp "$SIGNED_ZIP" "$HERE/dist/eq-engine-v0.8.4.hmgapi.zip"
+cp "$HERE/out/dist/eq-engine-0.8.4-nemesis-package.zip" "$HERE/dist/eq-engine-v0.8.4-nemesis-package.zip"
+python3 - "$HERE/eq-engine/open.sh" "$HERE/dist/eq-engine-v0.8.4-nemesis-package.zip" <<'PY'
 import sys, zipfile
 open_bytes = open(sys.argv[1], "rb").read()
 pkg = sys.argv[2]
@@ -1486,7 +1474,7 @@ for ic in icon.png icon_night.png icon_disabled.png icon_disabled_night.png; do
     check "eq-engine launcher tile $ic exists" yes "$(test -f "$M/icons/$ic" && echo yes || echo no)"
 done
 DEX_STRINGS=$(unzip -p "$M/app/EQEngine.apk" classes.dex | strings)
-has "EQEngine.apk embeds version 0.8.2" "0.8.2" "$DEX_STRINGS"
+has "EQEngine.apk embeds version 0.8.4" "0.8.4" "$DEX_STRINGS"
 has "EQEngine.apk includes VolumeWatch loudness listener" "VolumeWatch" "$DEX_STRINGS"
 has "EQEngine.apk uses tmpfs /dev/eqengine/cpw/live.bin" "/dev/eqengine/cpw/live.bin" "$DEX_STRINGS"
 has "EQEngine.apk uses tmpfs /dev/eqengine/share/cp_eq.bin" "/dev/eqengine/share/cp_eq.bin" "$DEX_STRINGS"
@@ -1512,8 +1500,9 @@ has "vehicle readings power & doors.closed registered" "power" "$(cat "$R/data/h
 has "vehicle reading doors.closed registered" "doors.closed" "$(cat "$R/data/hmgapi/state/vehicle.txt")"
 has "boot service scheduled in services.txt" "eq-engine boot root boot yes script bin/boot.sh" "$(cat "$R/data/hmgapi/state/services.txt")"
 
-# 3. Verify silent parked wake dormancy, cold-boot 12s runway deferral, logcat cap, hmgapid act.sh on, SIGTERM unmount,
-#    zero-fork build.prop + verified_fw + LivePatch symlink-farm fast-path mount, and early cold-boot mediaserver reload
+# 3. Verify silent parked wake dormancy (both doors closed and door-open/faststart while ign=0),
+#    immediate startup on power=on, logcat cap, hmgapid act.sh on, SIGTERM unmount,
+#    zero-fork build.prop + verified_fw + LivePatch symlink-farm fast-path mount, and safe non-killing late_list fallback
 SROOT="$T/sim"
 mkdir -p "$SROOT/system/etc" "$SROOT/vendor/etc" "$SROOT/data/eqengine/lib" "$SROOT/data/eqengine/conf" \\
          "$SROOT/data/eqengine/bin" "$SROOT/dev" "$SROOT/proc/sys/kernel/random" "$SROOT/proc/net" "$T/stubs"
@@ -1528,7 +1517,6 @@ echo 200 > "$T/mspid"
 mkdir -p "$SROOT/proc/200"
 echo "200 (mediaserver) S 1 200 0 0 -1 4194560 100 0 0 0 10 5 0 0 20 0 9 0 280 30000000 2000 4294967295" > "$SROOT/proc/200/stat"
 echo "b6f00000-b6f10000 r-xp 00000000 b3:19 11 /data/eqengine/lib/libeqengine.so" > "$SROOT/proc/200/maps"
-echo "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode" > "$SROOT/proc/net/tcp"
 echo 1 > "$T/boot_completed"
 
 cat > "$T/stubs/md5" <<EOF
@@ -1594,26 +1582,17 @@ EOF
 cat > "$T/stubs/sleep" <<EOF
 #!/bin/sh
 read u r < "$SROOT/proc/uptime"; u=\\${u%%.*}; echo "\\$((u + \\$1)).00 2.00" > "$SROOT/proc/uptime"
-if [ -f "$T/early_reload_pid" ]; then
-    ep=\\$(cat "$T/early_reload_pid")
-    if [ -n "\\$ep" ] && ! kill -0 "\\$ep" 2>/dev/null && [ -f "$SROOT/data/eqengine/state/expected_restart" ]; then
-        rm -f "$T/early_reload_pid"
-        rm -rf "$SROOT/proc/\\$ep"
-        mkdir -p "$SROOT/proc/201"
-        echo "201 (mediaserver) S 1 201 0 0 -1 4194560 100 0 0 0 10 5 0 0 20 0 9 0 490 30000000 2000 4294967295" > "$SROOT/proc/201/stat"
-        echo "b6f00000-b6f10000 r-xp 00000000 b3:19 11 /data/eqengine/lib/libeqengine.so" > "$SROOT/proc/201/maps"
-        echo 201 > "$T/mspid"
-    fi
-fi
 /bin/sleep 0.02
 EOF
 chmod +x "$T/stubs/"*
 
-# 3a. Silent parked wake (power=delay_mode, doors.closed=1): overlay mounted, but ZERO EqService, ZERO keeper, ZERO logcat!
-printf 'power delay_mode\\ndoors.closed 1\\n' > "$T/veh.txt"
+# 3a. Silent parked wake (power=delay_mode, even with doors.closed=0 and .hmgapi-proj-faststart present!):
+#     overlay mounted, but ZERO EqService, ZERO keeper, ZERO logcat while ign=0 and PCM idle!
+: > "$SROOT/dev/.hmgapi-proj-faststart"
+printf 'power delay_mode\\ndoors.closed 0\\n' > "$T/veh.txt"
 PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_PROC="$SROOT/proc" \\
     EQE_RAM_DIR="$SROOT/dev/eqengine" EQE_HMGAPID="$T/stubs/hmgapid" \\
-    EQE_RUNWAY_WAIT=12 EQE_CAP_MAX=6 EQE_GOOD_AFTER=10 EQE_KEEP_CMD="$T/stubs/keeper" \\
+    EQE_CAP_MAX=6 EQE_GOOD_AFTER=10 EQE_KEEP_CMD="$T/stubs/keeper" \\
     sh "$M/bin/boot.sh" >/dev/null 2>&1 &
 BPID=$!
 
@@ -1623,12 +1602,13 @@ while [ $i -lt 50 ] && ! grep -q "silent parked wake detected" "$SROOT/data/eqen
     i=$((i + 1))
 done
 has "silent parked wake logged dormancy" "silent parked wake detected" "$(cat "$SROOT/data/eqengine/state/events.log")"
-has "boot.sh wrote version=0.8.2 in status" "version=0.8.2" "$(cat "$SROOT/data/eqengine/state/status")"
+has "boot.sh wrote version=0.8.4 in status" "version=0.8.4" "$(cat "$SROOT/data/eqengine/state/status")"
 check "silent parked wake did NOT start EqService" "no" "$(test -f "$T/am.log" && echo yes || echo no)"
 check "silent parked wake did NOT start 48 kHz keeper" "no" "$(test -f "$T/keeper.log" && echo yes || echo no)"
 check "silent parked wake did NOT start logcat" "no" "$(test -f "$T/logcat.log" && echo yes || echo no)"
+rm -f "$SROOT/dev/.hmgapi-proj-faststart"
 
-# 3b. Transition to power=on at uptime ~7s -> holds 12s cold-boot runway until AA/CP connects or +12s, then starts EqService & keeper!
+# 3b. Transition to power=on at uptime ~6s -> starts EqService & 48 kHz keeper immediately (no 12s runway delay)!
 echo "6.00 2.00" > "$SROOT/proc/uptime"
 printf 'power on\\ndoors.closed 1\\n' > "$T/veh.txt"
 i=0
@@ -1636,9 +1616,9 @@ while [ $i -lt 80 ] && ! grep -q "Android has started; starting the EQ service" 
     /bin/sleep 0.03
     i=$((i + 1))
 done
-has "cold-boot runway deferral logged" "deferring EqService and 48 kHz keeper" "$(cat "$SROOT/data/eqengine/state/events.log")"
-has "EqService started after runway window" "startservice -n com.eqengine.app/.EqService" "$(cat "$T/am.log")"
-has "48 kHz keeper started after runway window" "keeper" "$(cat "$T/keeper.log")"
+check "no cold-boot runway deferral logged" "no" "$(grep -q 'deferring EqService' "$SROOT/data/eqengine/state/events.log" && echo yes || echo no)"
+has "EqService started immediately on power=on" "startservice -n com.eqengine.app/.EqService" "$(cat "$T/am.log")"
+has "48 kHz keeper started immediately on power=on" "keeper" "$(cat "$T/keeper.log")"
 
 # Wait for 6s CAP_MAX auto-stop of resampler.log logcat capture
 i=0
@@ -1657,7 +1637,7 @@ check "SIGTERM while enabled keeps audio_effects.conf overlay in place" \\
 
 PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_PROC="$SROOT/proc" \\
     EQE_RAM_DIR="$SROOT/dev/eqengine" EQE_HMGAPID="$T/stubs/hmgapid" \\
-    EQE_RUNWAY_WAIT=0 EQE_CAP_MAX=6 EQE_GOOD_AFTER=10 EQE_KEEP_CMD="$T/stubs/keeper" \\
+    EQE_CAP_MAX=6 EQE_GOOD_AFTER=10 EQE_KEEP_CMD="$T/stubs/keeper" \\
     sh "$M/bin/boot.sh" >/dev/null 2>&1 &
 BPID=$!
 /bin/sleep 0.1
@@ -1685,7 +1665,7 @@ echo "boot-fw-1" > "$SROOT/proc/sys/kernel/random/boot_id"
 rm -f "$T/md5.log" "$T/mount_fast.log" "$SROOT/data/eqengine/state/verified_fw" "$SROOT/data/eqengine/state/events.log"
 PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_PROC="$SROOT/proc" \\
     EQE_RAM_DIR="$SROOT/dev/eqengine" EQE_HMGAPID="$T/stubs/hmgapid" \\
-    EQE_RUNWAY_WAIT=0 EQE_CAP_MAX=6 EQE_GOOD_AFTER=5 EQE_KEEP_CMD="$T/stubs/keeper" \\
+    EQE_CAP_MAX=6 EQE_GOOD_AFTER=5 EQE_KEEP_CMD="$T/stubs/keeper" \\
     sh "$M/bin/boot.sh" >/dev/null 2>&1 &
 BPID=$!
 i=0
@@ -1707,7 +1687,7 @@ echo "3.05 1.00" > "$SROOT/proc/uptime"
 echo "boot-fw-2" > "$SROOT/proc/sys/kernel/random/boot_id"
 PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_PROC="$SROOT/proc" \\
     EQE_RAM_DIR="$SROOT/dev/eqengine" EQE_HMGAPID="$T/stubs/hmgapid" \\
-    EQE_RUNWAY_WAIT=0 EQE_CAP_MAX=6 EQE_GOOD_AFTER=5 EQE_KEEP_CMD="$T/stubs/keeper" \\
+    EQE_CAP_MAX=6 EQE_GOOD_AFTER=5 EQE_KEEP_CMD="$T/stubs/keeper" \\
     sh "$M/bin/boot.sh" >/dev/null 2>&1 &
 BPID=$!
 i=0
@@ -1728,27 +1708,26 @@ echo "3.20 1.00" > "$SROOT/proc/uptime"
 echo "boot-fw-3" > "$SROOT/proc/sys/kernel/random/boot_id"
 PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_PROC="$SROOT/proc" \\
     EQE_RAM_DIR="$SROOT/dev/eqengine" EQE_HMGAPID="$T/stubs/hmgapid" \\
-    EQE_RUNWAY_WAIT=0 EQE_CAP_MAX=6 EQE_GOOD_AFTER=5 EQE_KEEP_CMD="$T/stubs/keeper" \\
+    EQE_CAP_MAX=6 EQE_GOOD_AFTER=5 EQE_KEEP_CMD="$T/stubs/keeper" \\
     sh "$M/bin/boot.sh" >/dev/null 2>&1
 has "firmware change invalidated fast-path and refused modified stock list" "state=refused" "$(cat "$SROOT/data/eqengine/state/status")"
 
-# 3f. Verify early cold-boot (T_MOUNT < 10 s, sys.boot_completed != 1) mediaserver reload clears late_list cleanly
+# 3f. Verify early cold-boot late mediaserver is NEVER blindly killed (rear camera safety) and writes late_list cleanly
 cp "$HERE/car-files/audio_effects.conf" "$SROOT/system/etc/audio_effects.conf"
 printf 'ro.build.fingerprint=Hyundai/NEEV23/260507\\nro.build.version.incremental=260507\\n' > "$SROOT/system/build.prop"
 rm -rf "$SROOT/proc/200" "$SROOT/data/eqengine/state/events.log" "$SROOT/data/eqengine/state/late_list" "$SROOT/data/eqengine/state/boot_timing"
 echo 0 > "$T/boot_completed"
 echo "3.90 1.00" > "$SROOT/proc/uptime"
-echo "boot-early-reload" > "$SROOT/proc/sys/kernel/random/boot_id"
+echo "boot-early-late" > "$SROOT/proc/sys/kernel/random/boot_id"
 /bin/sleep 60 &
 MS_EARLY=$!
 echo "$MS_EARLY" > "$T/mspid"
-echo "$MS_EARLY" > "$T/early_reload_pid"
 mkdir -p "$SROOT/proc/$MS_EARLY"
 echo "$MS_EARLY (mediaserver) S 1 $MS_EARLY 0 0 -1 4194560 100 0 0 0 10 5 0 0 20 0 9 0 290 30000000 2000 4294967295" > "$SROOT/proc/$MS_EARLY/stat"
 echo "b6c00000-b6c10000 r-xp 00000000 b3:19 98 /system/lib/soundfx/libbundlewrapper.so" > "$SROOT/proc/$MS_EARLY/maps"
 PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_PROC="$SROOT/proc" \\
     EQE_RAM_DIR="$SROOT/dev/eqengine" EQE_HMGAPID="$T/stubs/hmgapid" \\
-    EQE_RUNWAY_WAIT=0 EQE_CAP_MAX=6 EQE_GOOD_AFTER=5 EQE_KEEP_CMD="$T/stubs/keeper" \\
+    EQE_CAP_MAX=6 EQE_GOOD_AFTER=5 EQE_KEEP_CMD="$T/stubs/keeper" \\
     sh "$M/bin/boot.sh" >/dev/null 2>&1 &
 BPID=$!
 i=0
@@ -1758,14 +1737,16 @@ while [ $i -lt 80 ] && ! grep -q "confirmed good" "$SROOT/data/eqengine/state/ev
 done
 kill -TERM "$BPID" 2>/dev/null || true
 wait "$BPID" 2>/dev/null || true
+check "early late mediaserver was NOT killed" "yes" "$(kill -0 "$MS_EARLY" 2>/dev/null && echo yes || echo no)"
 kill "$MS_EARLY" 2>/dev/null || true
-has "early cold-boot late mediaserver reloaded cleanly" "result=reloaded_early" "$(cat "$SROOT/data/eqengine/state/boot_timing")"
-has "early reload recorded respawned pid 201" "audio_server_pid=201" "$(cat "$SROOT/data/eqengine/state/boot_timing")"
-check "early reload left no late_list marker" "no" "$(test -f "$SROOT/data/eqengine/state/late_list" && echo yes || echo no)"
-has "early reload caused zero unexpected restarts" "unexpected_restarts=0" "$(cat "$SROOT/data/eqengine/state/status")"
-check "early reload caused zero strikes" "0" "$(cat "$SROOT/data/eqengine/state/strikes")"
+has "early late mediaserver recorded result=late" "result=late" "$(cat "$SROOT/data/eqengine/state/boot_timing")"
+has "early late mediaserver wrote late_list marker" "boot-early-late $MS_EARLY" "$(cat "$SROOT/data/eqengine/state/late_list")"
+has "early late mediaserver caused zero unexpected restarts" "unexpected_restarts=0" "$(cat "$SROOT/data/eqengine/state/status")"
+check "early late mediaserver caused zero strikes" "0" "$(cat "$SROOT/data/eqengine/state/strikes")"
 
-# 3g. Verify act.sh keep late_list guard and cold-boot blockMedia keep_idle retry at IDLE_AFTER=8
+# 3g. Verify act.sh Hold -Djava.library.path, keep late_list guard, and cold-boot blockMedia keep_idle retry at IDLE_AFTER=8
+has "act.sh hold_start passes -Djava.library.path=/vendor/lib:/system/lib for AT_SECURE resilience" \\
+    '-Djava.library.path=/vendor/lib:/system/lib' "$(cat "$M/bin/act.sh")"
 mkdir -p "$T/fake_car"
 : > "$T/fake_car/audio.primary.tcc803x.so"
 cat > "$T/run_3g.sh" <<'EOF_3G'
@@ -1775,7 +1756,7 @@ R=$1
 EQE_CAR=$2
 SH=dash
 ACT=$R/eq-engine/bin/act.sh
-eval "$(sed -n '6,/^rc() { cat \$T\/rc; }$/p; /^CAR=\${EQE_CAR/,/^ost()/p' "$R/tests/act/run.sh")"
+eval "$(sed -n '6,/^rc() { cat \\$T\\/rc; }$/p; /^CAR=\\${EQE_CAR/,/^ost()/p' "$R/tests/act/run.sh")"
 labsetup
 rm -f "$T/playing"; "$T/stubs/asound"
 echo "bootX 5056" > "$LS/late_list"
@@ -1826,7 +1807,7 @@ def patch_boot_test_speedup(repo: Path) -> None:
 
 
 def prepare_eq_engine(repo: Path, hmgapi_dir: Path) -> None:
-    print("== Preparing eq-engine 0.8.2 (on alexkozler/Gen5W-EQ-Engine @ b0640a2)")
+    print("== Preparing eq-engine 0.8.4 (on alexkozler/Gen5W-EQ-Engine @ a3b7104)")
     reconstruct_stock_audio_effects(repo)
     patch_native_and_app(repo)
     patch_act_sh(repo)
