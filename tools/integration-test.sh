@@ -157,7 +157,7 @@ do
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/hmgapi-comfort/mod.json")"
     check "$P: light-vibes version 0.7.0" "0.7.0" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/light-vibes/mod.json")"
-    check "$P: eq-engine version 0.8.4" "0.8.4" \
+    check "$P: eq-engine version 0.8.5" "0.8.5" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/eq-engine/mod.json")"
 
     # Plan across ALL mods simultaneously (verify pre-seeded hmgapi-openlink causes 0 warnings before OpenLink is installed)
@@ -251,11 +251,11 @@ with zipfile.ZipFile(matches[-1]) as z:
     print(json.loads(z.read("mod.json"))["version"])
 PY
 )
-    echo "== Standalone Comfort (${CVER}), Light Vibes (0.7.0) & EQ Engine (0.8.4) package verification =="
+    echo "== Standalone Comfort (${CVER}), Light Vibes (0.7.0) & EQ Engine (0.8.5) package verification =="
     for spec in \
         "hmgapi-comfort:${CVER}" \
         "light-vibes:0.7.0" \
-        "eq-engine:0.8.4"
+        "eq-engine:0.8.5"
     do
         mid=${spec%:*}
         mver=${spec#*:}

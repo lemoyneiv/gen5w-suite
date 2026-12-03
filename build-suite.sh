@@ -7,7 +7,7 @@
 #   dist/gen5w-suite-usb.zip                 One-tap NEMESIS execute USB stick (recommended)
 #   dist/gen5w-suite-nemesis-store-usb.zip   Interactive NEMESIS USB Package Store stick (type=list)
 #   dist/gen5w-suite-hmgapi-updates-usb.zip  HMG-API Updates stick (HMGAPI/updates/*.zip)
-#   dist/standalone/*.zip                    Standalone Comfort (1.2.1), Light Vibes (0.7.0) & EQ Engine (0.8.4)
+#   dist/standalone/*.zip                    Standalone Comfort (1.2.1), Light Vibes (0.7.0) & EQ Engine (0.8.5)
 #   dist/mods/*.zip                          Individual signed HMG-API + NEMESIS packages
 #   dist/SHA256SUMS                          SHA-256 checksums
 set -e
@@ -56,8 +56,8 @@ if [ ! -e "$HOME/.hmgapi" ] && [ "$KEY_DIR" != "$HOME/.hmgapi" ]; then
 fi
 
 CORE_APP_KEY="$KEY_DIR/hmgapi-core-app.p12"
-if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "1.1.1-rc.27" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-1.1.1-rc.27-nemesis-package.zip" ]; then
-    echo "== Building HMG-API Core 1.1.1-rc.27 & Mod SDK =="
+if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "1.1.1-rc.28" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-1.1.1-rc.28-nemesis-package.zip" ]; then
+    echo "== Building HMG-API Core 1.1.1-rc.28 & Mod SDK =="
     (cd "$HMGAPI" && HMGAPI_KEY="$CORE_APP_KEY" ./build.sh && ./build.sh sdk && sh tools/mkinstallers.sh)
 fi
 HMGAPI_SDK=${HMGAPI_SDK:-$HMGAPI/out/sdk}
@@ -157,7 +157,7 @@ PY
 WIRELESS_SHA=6b6e2428517f4b254da06dbcd567d7d6aa861ff1
 COMFORT_SHA=6a4e06c6e49190f47cfaeeb44452d0960fcb0130
 LIGHT_VIBES_SHA=dc0704927920e43882f84bc35ef87dbb6eeed9c6
-EQ_ENGINE_SHA=a3b710439de092a6665a8a208337bc04eefe01a9
+EQ_ENGINE_SHA=6066d382043917066bed16240673ff49cb5e4c73
 ADB_TAG=v1.0.1
 ADB_VER=1.0.1
 ADB_UUID=7251ce71-a146-8a1e-958b-dbffc6af7359
@@ -364,7 +364,7 @@ cp "$LV_HMG" "$SUITE_ROOT/dist/mods/light-vibes-v${LVVER}.hmgapi.zip"
 cp "$LV_NEM" "$SUITE_ROOT/dist/mods/light-vibes-v${LVVER}-nemesis-package.zip"
 wrap_standalone_usb "light-vibes" "$LVVER" "$LV_HMG" "$LV_NEM" "$SUITE_ROOT/dist/standalone"
 
-EQVER=0.8.4
+EQVER=0.8.5
 echo ""
 echo "=================================================================="
 echo " STEP 6c: Building, Testing & Signing eq-engine ${EQVER} (Gen5W-EQ-Engine)"
