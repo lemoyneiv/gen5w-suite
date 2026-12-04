@@ -56,8 +56,8 @@ if [ ! -e "$HOME/.hmgapi" ] && [ "$KEY_DIR" != "$HOME/.hmgapi" ]; then
 fi
 
 CORE_APP_KEY="$KEY_DIR/hmgapi-core-app.p12"
-if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "1.1.1-rc.28" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-1.1.1-rc.28-nemesis-package.zip" ]; then
-    echo "== Building HMG-API Core 1.1.1-rc.28 & Mod SDK =="
+if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "1.1.1-rc.29" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-1.1.1-rc.29-nemesis-package.zip" ]; then
+    echo "== Building HMG-API Core 1.1.1-rc.29 & Mod SDK =="
     (cd "$HMGAPI" && HMGAPI_KEY="$CORE_APP_KEY" ./build.sh && ./build.sh sdk && sh tools/mkinstallers.sh)
 fi
 HMGAPI_SDK=${HMGAPI_SDK:-$HMGAPI/out/sdk}
@@ -154,7 +154,7 @@ with zipfile.ZipFile(nem_usb, "w", zipfile.ZIP_DEFLATED) as z:
 PY
 }
 
-WIRELESS_SHA=6b6e2428517f4b254da06dbcd567d7d6aa861ff1
+WIRELESS_SHA=5c5951be3b0a6faf494d64fbe78b01f246bc97bb
 COMFORT_SHA=6a4e06c6e49190f47cfaeeb44452d0960fcb0130
 LIGHT_VIBES_SHA=dc0704927920e43882f84bc35ef87dbb6eeed9c6
 EQ_ENGINE_SHA=6066d382043917066bed16240673ff49cb5e4c73
@@ -235,7 +235,7 @@ python3 "$SUITE_ROOT/patches/prepare-mods.py" --work-dir "$WORK_SRC" --hmgapi "$
 
 echo ""
 echo "=================================================================="
-echo " STEP 2: Building, Testing & Signing wireless-carplay-aa 2.2.11"
+echo " STEP 2: Building, Testing & Signing wireless-carplay-aa 2.2.12"
 echo "=================================================================="
 (
     cd "$WORK_SRC/hmgapi-wireless-cp-aa"
@@ -250,8 +250,8 @@ echo "=================================================================="
     echo "$out"
     z=$(echo "$out" | tail -1)
     sh "$HMGAPI_SDK/bin/mknemesismod.sh" "$z"
-    cp "$z" "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.11.hmgapi.zip"
-    cp out/dist/wireless-carplay-aa-2.2.11-nemesis-package.zip "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.11-nemesis-package.zip"
+    cp "$z" "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.12.hmgapi.zip"
+    cp out/dist/wireless-carplay-aa-2.2.12-nemesis-package.zip "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.12-nemesis-package.zip"
     mkdir -p out/staged/wireless-carplay-aa
     unzip -q "$z" -d out/staged/wireless-carplay-aa
 )
@@ -398,7 +398,7 @@ mkdir -p "$STAGE_EXEC/packages" "$STAGE_EXEC/HMGAPI/updates" \
 
 # Populate ordered HMGAPI/updates/*.hmgapi.zip (no HMGAPI/FORCE: stock.txt + LivePatch guards stay enforced)
 for d in "$STAGE_EXEC" "$STAGE_LIST" "$STAGE_UPD"; do
-    cp "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.11.hmgapi.zip" "$d/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip"
+    cp "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.12.hmgapi.zip" "$d/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/adb-v${ADB_VER}.hmgapi.zip"            "$d/HMGAPI/updates/02-adb.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0.hmgapi.zip"              "$d/HMGAPI/updates/03-aa-dpi.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/egmp-aa-ev-v${EGMP_VER}.hmgapi.zip"    "$d/HMGAPI/updates/04-egmp-aa-ev.hmgapi.zip"
@@ -410,7 +410,7 @@ done
 # Populate NEMESIS packages/ folder for both NEMESIS sticks
 for d in "$STAGE_EXEC" "$STAGE_LIST"; do
     cp "$CORE_NEM_PKG"                                                         "$d/packages/hmgapi.zip"
-    cp "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.11-nemesis-package.zip" "$d/packages/hmgapi.wireless-carplay-aa.zip"
+    cp "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.12-nemesis-package.zip" "$d/packages/hmgapi.wireless-carplay-aa.zip"
     cp "$SUITE_ROOT/dist/mods/adb-v${ADB_VER}-nemesis-package.zip"            "$d/packages/hmgapi.adb.zip"
     cp "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0-nemesis-package.zip"              "$d/packages/hmgapi.aa-dpi.zip"
     cp "$SUITE_ROOT/dist/mods/egmp-aa-ev-v${EGMP_VER}-nemesis-package.zip"    "$d/packages/hmgapi.egmp-aa-ev.zip"
@@ -439,7 +439,7 @@ published=${TODAY}
 
 [package.1]
 path=packages/hmgapi.wireless-carplay-aa.zip
-name=Wireless CarPlay + Android Auto (2.2.11)
+name=Wireless CarPlay + Android Auto (2.2.12)
 short-desc=Wireless CP/AA, AA car compass, AR HUD/cluster intersections, BT focus & freeze fixes
 published=${TODAY}
 
