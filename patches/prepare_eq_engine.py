@@ -111,6 +111,12 @@ def patch_native_and_app(repo: Path) -> None:
         '#ifndef CPE_CTL\n#define CPE_CTL "/dev/eqengine/share/cp_eq.bin"\n#endif',
         "cpwatch.c CPE_CTL tmpfs",
     )
+    replace_exact(
+        cpwatch_c,
+        "    pthread_once(&g_log_once, start_logger);\n    need();",
+        "    need();\n    pthread_once(&g_log_once, start_logger);",
+        "cpwatch.c resolve TinyALSA before spawning logger thread",
+    )
 
     # 1b. native/cpwtest/fake_tinyalsa.c: pace play_time against CLOCK_MONOTONIC like real ALSA DMA
     fake_ta = repo / "native/cpwtest/fake_tinyalsa.c"

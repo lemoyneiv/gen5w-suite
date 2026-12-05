@@ -4,16 +4,17 @@
 #   ./build-suite.sh    build core + 7 mods + unified USB installers + standalone Comfort, Light Vibes & EQ Engine
 #
 # Outputs in dist/:
-#   dist/gen5w-suite-usb.zip                 One-tap NEMESIS execute USB stick (recommended)
-#   dist/gen5w-suite-nemesis-store-usb.zip   Interactive NEMESIS USB Package Store stick (type=list)
-#   dist/gen5w-suite-hmgapi-updates-usb.zip  HMG-API Updates stick (HMGAPI/updates/*.zip)
-#   dist/standalone/*.zip                    Standalone Comfort (1.2.1), Light Vibes (0.7.0) & EQ Engine (0.8.5)
-#   dist/mods/*.zip                          Individual signed HMG-API + NEMESIS packages
-#   dist/SHA256SUMS                          SHA-256 checksums
+#   dist/gen5w-suite-v<ver>-usb.zip                 One-tap NEMESIS execute USB stick (recommended)
+#   dist/gen5w-suite-v<ver>-nemesis-store-usb.zip   Interactive NEMESIS USB Package Store stick (type=list)
+#   dist/gen5w-suite-v<ver>-hmgapi-updates-usb.zip  HMG-API Updates stick (HMGAPI/updates/*.zip)
+#   dist/standalone/*.zip                           Standalone Comfort (1.2.1), Light Vibes (0.7.0) & EQ Engine (0.8.5)
+#   dist/mods/*.zip                                 Individual signed HMG-API + NEMESIS packages
+#   dist/SHA256SUMS                                 SHA-256 checksums
 set -e
 umask 022
 cd "$(dirname "$0")"
 SUITE_ROOT=$PWD
+SUITE_VER=1.1.31
 
 if [ $# -gt 0 ]; then
     echo "usage: $0" >&2
@@ -56,8 +57,8 @@ if [ ! -e "$HOME/.hmgapi" ] && [ "$KEY_DIR" != "$HOME/.hmgapi" ]; then
 fi
 
 CORE_APP_KEY="$KEY_DIR/hmgapi-core-app.p12"
-if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "1.1.1-rc.29" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-1.1.1-rc.29-nemesis-package.zip" ]; then
-    echo "== Building HMG-API Core 1.1.1-rc.29 & Mod SDK =="
+if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "1.1.1-rc.30" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-1.1.1-rc.30-nemesis-package.zip" ]; then
+    echo "== Building HMG-API Core 1.1.1-rc.30 & Mod SDK =="
     (cd "$HMGAPI" && HMGAPI_KEY="$CORE_APP_KEY" ./build.sh && ./build.sh sdk && sh tools/mkinstallers.sh)
 fi
 HMGAPI_SDK=${HMGAPI_SDK:-$HMGAPI/out/sdk}
@@ -486,9 +487,9 @@ echo " STEP 8: End-to-End Multi-Mod & Standalone Integration Tests"
 echo "=================================================================="
 sh "$SUITE_ROOT/tools/integration-test.sh" "$STAGE_EXEC/HMGAPI/updates" "$SUITE_ROOT/dist/standalone"
 
-(cd "$STAGE_EXEC" && zip -qr "$SUITE_ROOT/dist/gen5w-suite-usb.zip" .)
-(cd "$STAGE_LIST" && zip -qr "$SUITE_ROOT/dist/gen5w-suite-nemesis-store-usb.zip" .)
-(cd "$STAGE_UPD"  && zip -qr "$SUITE_ROOT/dist/gen5w-suite-hmgapi-updates-usb.zip" .)
+(cd "$STAGE_EXEC" && zip -qr "$SUITE_ROOT/dist/gen5w-suite-v${SUITE_VER}-usb.zip" .)
+(cd "$STAGE_LIST" && zip -qr "$SUITE_ROOT/dist/gen5w-suite-v${SUITE_VER}-nemesis-store-usb.zip" .)
+(cd "$STAGE_UPD"  && zip -qr "$SUITE_ROOT/dist/gen5w-suite-v${SUITE_VER}-hmgapi-updates-usb.zip" .)
 
 (cd "$SUITE_ROOT/dist/standalone" && sha256sum *.zip > SHA256SUMS)
 (cd "$SUITE_ROOT/dist" && sha256sum *.zip standalone/*.zip mods/*.zip > SHA256SUMS)
