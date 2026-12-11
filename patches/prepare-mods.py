@@ -225,8 +225,8 @@ DIPO_PICTURE_BLOCK = """    static Handler pictureHandler;
     private static void bridge() {"""
 
 
-def patch_wireless(repo: Path) -> None:
-    print("== Preparing wireless-carplay-aa 2.2.13 (on lemoyneiv/hmgapi-wireless-cp-aa)")
+def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
+    print("== Preparing wireless-carplay-aa 2.2.14 (on lemoyneiv/hmgapi-wireless-cp-aa)")
 
     # Verify Watchdog was never introduced anywhere
     assert not (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Watchdog.java").exists()
@@ -248,7 +248,7 @@ def patch_wireless(repo: Path) -> None:
     # Update mod.json (preserve system matrix, wifi.projection, trap-frame & AA compass hooks, CarPlay identity, and conflicts)
     mod_path = repo / "wireless-carplay-aa/mod.json"
     mod = json.loads(mod_path.read_text(encoding="utf-8"))
-    mod["version"] = "2.2.13"
+    mod["version"] = "2.2.14"
     mod["hmgapi"] = ">=1.1.1"
     assert mod.get("wifi") == {"projection": True}, f"Expected wifi.projection in mod.json, got {mod.get('wifi')}"
     assert "libiap2session.so" in mod["hooks"]["native"], "Expected CarPlay identity recipe in mod.json"
@@ -269,7 +269,16 @@ def patch_wireless(repo: Path) -> None:
     assert pts.get("framework.navigation_cluster.update_tbt_trap_info") == "change"
     assert pts.get("framework.navigation_cluster.update_tbt_trap_info_new") == "change"
     assert pts.get("gpm.sensor_source.init") == "change"
-    pts["framework.activity.start_activity_for_result"] = "replace"
+    pts.pop("framework.activity.start_activity_for_result", None)
+    pts["framework.AudioManager.requestAudioFocus"] = "replace"
+    pts["framework.AudioManager.requestAudioFocusForMode"] = "replace"
+    pts["framework.AudioManager.abandonAudioFocus"] = "observe"
+    pts["framework.ContextWrapper.startActivity"] = "replace"
+    pts["framework.ContextWrapper.startActivityWithOptions"] = "replace"
+    pts["framework.Activity.startActivityForResult"] = "replace"
+    pts["framework.Activity.onPause"] = "observe"
+    pts["framework.Activity.onNewIntent"] = "observe"
+    pts["framework.Activity.onResume"] = "observe"
     pts["dipo.carplay.decode_failure"] = "observe"
     pts["dipo.carplay.screen_timeout"] = "observe"
     pts["gpm.receiver_service.disconnected"] = "observe"
@@ -919,7 +928,7 @@ def main() -> int:
     w = Path(args.work_dir).resolve()
     hmgapi_dir = Path(args.hmgapi).resolve()
 
-    patch_wireless(w / "hmgapi-wireless-cp-aa")
+    patch_wireless(w / "hmgapi-wireless-cp-aa", hmgapi_dir)
     patch_aa_dpi(w / "hmg-aa-dpi")
     patch_light_vibes(w / "light-vibes")
     if (w / "Gen5W-EQ-Engine").exists():

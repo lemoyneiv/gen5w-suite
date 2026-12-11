@@ -147,26 +147,39 @@ public final class FocusGuard {
         };
 
         try {
-            Hooks.findAndHookMethod(AudioManager.class, "requestAudioFocus",
-                    AudioManager.OnAudioFocusChangeListener.class, int.class, int.class, int.class, focusHook);
+            if (Points.has("framework.AudioManager.requestAudioFocusForMode")) {
+                mod.hook(null, "framework.AudioManager.requestAudioFocusForMode", focusHook);
+            } else {
+                Hooks.findAndHookMethod(AudioManager.class, "requestAudioFocus",
+                        AudioManager.OnAudioFocusChangeListener.class, int.class, int.class, int.class, focusHook);
+            }
         } catch (Throwable t) {
             mod.log("projection focus: 4-arg AudioManager.requestAudioFocus unavailable (" + t.getMessage() + ")");
         }
         try {
-            Hooks.findAndHookMethod(AudioManager.class, "requestAudioFocus",
-                    AudioManager.OnAudioFocusChangeListener.class, int.class, int.class, focusHook);
-            Hooks.findAndHookMethod(AudioManager.class, "abandonAudioFocus",
-                    AudioManager.OnAudioFocusChangeListener.class, new MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(Param p) {
-                            if (IN_ABANDON.get() != null) return;
-                            if (p.args[0] instanceof AudioManager.OnAudioFocusChangeListener) {
-                                synchronized (btListeners) {
-                                    btListeners.remove(p.args[0]);
-                                }
-                            }
+            if (Points.has("framework.AudioManager.requestAudioFocus")) {
+                mod.hook(null, "framework.AudioManager.requestAudioFocus", focusHook);
+            } else {
+                Hooks.findAndHookMethod(AudioManager.class, "requestAudioFocus",
+                        AudioManager.OnAudioFocusChangeListener.class, int.class, int.class, focusHook);
+            }
+            MethodHook abandonHook = new MethodHook() {
+                @Override
+                protected void beforeHookedMethod(Param p) {
+                    if (IN_ABANDON.get() != null) return;
+                    if (p.args[0] instanceof AudioManager.OnAudioFocusChangeListener) {
+                        synchronized (btListeners) {
+                            btListeners.remove(p.args[0]);
                         }
-                    });
+                    }
+                }
+            };
+            if (Points.has("framework.AudioManager.abandonAudioFocus")) {
+                mod.hook(null, "framework.AudioManager.abandonAudioFocus", abandonHook);
+            } else {
+                Hooks.findAndHookMethod(AudioManager.class, "abandonAudioFocus",
+                        AudioManager.OnAudioFocusChangeListener.class, abandonHook);
+            }
         } catch (Throwable t) {
             mod.error("projection focus: AudioManager hooks", t);
         }
@@ -183,10 +196,18 @@ public final class FocusGuard {
             }
         };
         try {
-            Hooks.findAndHookMethod(ContextWrapper.class, "startActivity", Intent.class, startActHook);
-            Hooks.findAndHookMethod(ContextWrapper.class, "startActivity", Intent.class, Bundle.class, startActHook);
-            if (Points.has("framework.activity.start_activity_for_result")) {
-                mod.hook(null, "framework.activity.start_activity_for_result", startActHook);
+            if (Points.has("framework.ContextWrapper.startActivity")) {
+                mod.hook(null, "framework.ContextWrapper.startActivity", startActHook);
+            } else {
+                Hooks.findAndHookMethod(ContextWrapper.class, "startActivity", Intent.class, startActHook);
+            }
+            if (Points.has("framework.ContextWrapper.startActivityWithOptions")) {
+                mod.hook(null, "framework.ContextWrapper.startActivityWithOptions", startActHook);
+            } else {
+                Hooks.findAndHookMethod(ContextWrapper.class, "startActivity", Intent.class, Bundle.class, startActHook);
+            }
+            if (Points.has("framework.Activity.startActivityForResult")) {
+                mod.hook(null, "framework.Activity.startActivityForResult", startActHook);
             } else {
                 Hooks.findAndHookMethod(Activity.class, "startActivityForResult", Intent.class, int.class, Bundle.class, startActHook);
             }
@@ -195,22 +216,22 @@ public final class FocusGuard {
         }
 
         try {
-            Hooks.findAndHookMethod(Activity.class, "onPause", new MethodHook() {
+            MethodHook pauseHook = new MethodHook() {
                 @Override
                 protected void afterHookedMethod(Param p) {
                     if (!active(mod)) return;
                     btPausedUnderCamera = FocusPolicy.isCameraActive(isPgsCameraActive(), topPackage(app.context));
                 }
-            });
-            Hooks.findAndHookMethod(Activity.class, "onNewIntent", Intent.class, new MethodHook() {
+            };
+            MethodHook newIntentHook = new MethodHook() {
                 @Override
                 protected void beforeHookedMethod(Param p) {
                     if (!active(mod)) return;
                     btPausedUnderCamera = false;
                     handleBtDriverOpen(mod, app.context, "onNewIntent", p.thisObject);
                 }
-            });
-            Hooks.findAndHookMethod(Activity.class, "onResume", new MethodHook() {
+            };
+            MethodHook resumeHook = new MethodHook() {
                 @Override
                 protected void beforeHookedMethod(Param p) {
                     if (!active(mod)) return;
@@ -220,7 +241,22 @@ public final class FocusGuard {
                     }
                     handleBtDriverOpen(mod, app.context, "onResume", p.thisObject);
                 }
-            });
+            };
+            if (Points.has("framework.Activity.onPause")) {
+                mod.hook(null, "framework.Activity.onPause", pauseHook);
+            } else {
+                Hooks.findAndHookMethod(Activity.class, "onPause", pauseHook);
+            }
+            if (Points.has("framework.Activity.onNewIntent")) {
+                mod.hook(null, "framework.Activity.onNewIntent", newIntentHook);
+            } else {
+                Hooks.findAndHookMethod(Activity.class, "onNewIntent", Intent.class, newIntentHook);
+            }
+            if (Points.has("framework.Activity.onResume")) {
+                mod.hook(null, "framework.Activity.onResume", resumeHook);
+            } else {
+                Hooks.findAndHookMethod(Activity.class, "onResume", resumeHook);
+            }
         } catch (Throwable t) {
             mod.error("projection focus: Activity lifecycle hooks", t);
         }

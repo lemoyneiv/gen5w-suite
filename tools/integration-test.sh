@@ -148,7 +148,7 @@ do
     check "$P: eq-engine authors" "alexkozler, lemoyneiv" "$(mod_authors eq-engine)"
     check "$P: HMGAPI/FORCE absent on USB stick" "no" \
         "$([ -e "$UPDATES_DIR/../FORCE" ] && echo yes || echo no)"
-    check "$P: wireless-carplay-aa version 2.2.13" "2.2.13" \
+    check "$P: wireless-carplay-aa version 2.2.14" "2.2.14" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     check "$P: wireless-carplay-aa tbt_center_lanes setting (default=False, apply=live)" "False:live" \
         "$(python3 -c 'import json,sys; s={x["key"]:x for x in json.load(open(sys.argv[1]))["settings"]}["tbt_center_lanes"]; print("%s:%s" % (s["default"], s["apply"]))' "$R/data/hmgapi/mods/wireless-carplay-aa/settings.json")"
@@ -176,7 +176,7 @@ do
     eng map
     case "$P" in
         *260903)
-            has "$P: verified Ioniq 5 260903 car hook map active (635 of 636 points mapped)" \
+            has "$P: verified Ioniq 5 260903 car hook map active (645 of 646 points mapped)" \
                 "verified for Ioniq 5 (usa 260903), hooks on, 1 point(s) not mapped" "$out" ;;
         *260507)
             has "$P: Ioniq 5 260507 car hook map active with hooks on" \
@@ -187,7 +187,8 @@ do
     eng apply --gear-unknown-ok
     check "$P: single atomic apply succeeds" 0 "$rc"
     has "$P: wireless-carplay-aa hooks NavigationCluster trap-frame points" "framework.navigation_cluster.update_tbt_trap_info_new" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
-    has "$P: wireless-carplay-aa hooks framework.activity.start_activity_for_result" "framework.activity.start_activity_for_result" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    has "$P: wireless-carplay-aa hooks canonical framework.Activity.startActivityForResult" "framework.Activity.startActivityForResult" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    has "$P: wireless-carplay-aa declares FocusGuard AudioManager & Activity lifecycle points" "framework.AudioManager.requestAudioFocusForMode" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     has "$P: wireless-carplay-aa car_events published in state/events.txt" "wireless-carplay-aa parked" "$(cat "$R/data/hmgapi/state/events.txt")"
     has "$P: audio converter added" "/system/lib/libleafiaaac.so" "$out"
     has "$P: CarPlay identity serializer added" "/system/lib/libcarplayidentity.so" "$out"
