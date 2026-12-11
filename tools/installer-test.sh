@@ -292,21 +292,21 @@ rm -f "$USB/HMGAPI/RESET_SETTINGS"
 # Verify full-suite HMG-API 2.0 ProgressActivity file & launch behavior, plus fast incremental skip logic
 pv() { while IFS="=" read -r k v; do [ "$k" = "$1" ] && { echo "$v"; return; }; done < "$R/data/hmgapi/public/progress"; }
 check "ProgressActivity completed at step 12 of 12 with owner restart" \
-    "done|12|12|owner|Gen5W Suite v1.1.35 installed" \
+    "done|12|12|owner|Gen5W Suite v1.1.36 installed" \
     "$(pv state)|$(pv step)|$(pv steps)|$(pv restart)|$(pv title)"
 has "launched hmgapi.app/.ProgressActivity in Park" "am start -n hmgapi.app/.ProgressActivity" "$(cat "$T/events.log")"
 check "wrote both suite-install.log and install.log on USB" "yes" \
     "$([ -s "$USB/HMGAPI/suite-install.log" ] && [ -s "$USB/HMGAPI/install.log" ] && echo yes || echo no)"
 
-# Populate CORE_STAMP, MOD_STAMPS, map-check.json, and settings/allow/* to simulate an installed v1.1.35 unit,
+# Populate CORE_STAMP, MOD_STAMPS, map-check.json, and settings/allow/* to simulate an installed v1.1.36 unit,
 # then mutate ONLY wireless-carplay-aa's stamp so 1 mod updates while Core + 6 unchanged mods + verify-map + allow are skipped!
 mkdir -p "$R/system/lib" "$R/system/framework" "$R/data/hmgapi/state" "$R/data/hmgapi/settings/allow"
 for f in "$R/system/bin/lpatch" "$R/system/bin/app_process" "$R/system/lib/libhmgapi_hook.so" "$R/system/framework/hmgapi-hook.jar"; do
     printf 'core-bin-%s\n' "${f##*/}" > "$f"
 done
-printf 'version 2.0.0-alpha.4\n' > "$R/data/hmgapi/installed.txt"
+printf 'version 2.0.0-alpha.5\n' > "$R/data/hmgapi/installed.txt"
 cat > "$USB/HMGAPI/CORE_STAMP" <<EOF
-version 2.0.0-alpha.4
+version 2.0.0-alpha.5
 hmgapid $(md5sum < "$R/system/bin/hmgapid" | cut -c1-32)
 lpatch $(md5sum < "$R/system/bin/lpatch" | cut -c1-32)
 app_process $(md5sum < "$R/system/bin/app_process" | cut -c1-32)
@@ -357,7 +357,7 @@ hasnt "incremental run skipped unchanged light-vibes" "06-light-vibes.hmgapi.zip
 hasnt "incremental run skipped unchanged eq-engine" "07-eq-engine.hmgapi.zip" "$INC_EVENTS"
 has "incremental run still executed single engine apply" "hmgapid engine apply --gear-unknown-ok" "$INC_EVENTS"
 check "ProgressActivity result reports unchanged Core + 1 updated, 6 unchanged mods" \
-    "HMG-API 2.0.0-alpha.4 (unchanged); 1 mod(s) updated, 6 unchanged." \
+    "HMG-API 2.0.0-alpha.5 (unchanged); 1 mod(s) updated, 6 unchanged." \
     "$(pv result)"
 
 # FORCE_REINSTALL overrides incremental skips

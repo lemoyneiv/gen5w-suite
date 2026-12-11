@@ -179,8 +179,8 @@ do
             has "$P: verified Ioniq 5 260903 car hook map active (645 of 646 points mapped)" \
                 "verified for Ioniq 5 (usa 260903), hooks on, 1 point(s) not mapped" "$out" ;;
         *260507)
-            has "$P: Ioniq 5 260507 car hook map active with hooks on" \
-                "mapped for Ioniq 5 (usa 260507), hooks on" "$out" ;;
+            has "$P: Ioniq 5 260507 car hook map active with hooks on (645 of 646 points mapped)" \
+                "mapped for Ioniq 5 (usa 260507), hooks on, 1 point(s) not mapped" "$out" ;;
     esac
 
     # Apply across ALL mods in a single transaction
