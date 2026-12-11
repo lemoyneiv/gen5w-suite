@@ -14,7 +14,7 @@ set -e
 umask 022
 cd "$(dirname "$0")"
 SUITE_ROOT=$PWD
-SUITE_VER=1.1.34
+SUITE_VER=1.1.35
 
 if [ $# -gt 0 ]; then
     echo "usage: $0" >&2
@@ -57,8 +57,8 @@ if [ ! -e "$HOME/.hmgapi" ] && [ "$KEY_DIR" != "$HOME/.hmgapi" ]; then
 fi
 
 CORE_APP_KEY="$KEY_DIR/hmgapi-core-app.p12"
-if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "2.0.0-alpha.3" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-2.0.0-alpha.3-nemesis-package.zip" ]; then
-    echo "== Building HMG-API Core 2.0.0-alpha.3 & Mod SDK =="
+if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "2.0.0-alpha.4" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-2.0.0-alpha.4-nemesis-package.zip" ]; then
+    echo "== Building HMG-API Core 2.0.0-alpha.4 & Mod SDK =="
     (cd "$HMGAPI" && HMGAPI_KEY="$CORE_APP_KEY" ./build.sh && ./build.sh sdk && sh tools/mkinstallers.sh)
 fi
 HMGAPI_SDK=${HMGAPI_SDK:-$HMGAPI/out/sdk}
@@ -420,10 +420,37 @@ for d in "$STAGE_EXEC" "$STAGE_LIST"; do
     cp "$SUITE_ROOT/dist/mods/eq-engine-v${EQVER}-nemesis-package.zip"        "$d/packages/hmgapi.eq-engine.zip"
 done
 
-# One-tap execute stick root files
+# One-tap execute stick root files + incremental verification stamps (CORE_STAMP & MOD_STAMPS)
 cp "$SUITE_ROOT/usb/NEMESIS.data" "$STAGE_EXEC/NEMESIS.data"
 cp "$SUITE_ROOT/usb/NEMESIS.sh"   "$STAGE_EXEC/NEMESIS.sh"
 chmod 755 "$STAGE_EXEC/NEMESIS.sh"
+
+python3 - "$CORE_NEM_PKG" "$STAGE_EXEC/HMGAPI/updates" "$STAGE_EXEC/HMGAPI/CORE_STAMP" "$STAGE_EXEC/HMGAPI/MOD_STAMPS" <<'PY'
+import glob, hashlib, json, os, sys, zipfile
+
+core_pkg, updates_dir, core_stamp_out, mod_stamps_out = sys.argv[1:5]
+wanted_core = {"hmgapid", "lpatch", "app_process", "libhmgapi_hook.so", "hmgapi-hook.jar", "HmgApi.apk", "MAPS.md5"}
+with zipfile.ZipFile(core_pkg, "r") as z:
+    core_ver = z.read("payload/VERSION").decode("utf-8").strip()
+    manifest_lines = z.read("payload/MANIFEST").decode("utf-8").splitlines()
+
+stamp_lines = [f"version {core_ver}"]
+for line in manifest_lines:
+    parts = line.split()
+    if len(parts) >= 2 and parts[1] in wanted_core:
+        stamp_lines.append(f"{parts[1]} {parts[0]}")
+with open(core_stamp_out, "w", encoding="utf-8") as f:
+    f.write("\n".join(stamp_lines) + "\n")
+
+mod_lines = []
+for zp in sorted(glob.glob(os.path.join(updates_dir, "*.hmgapi.zip"))):
+    with zipfile.ZipFile(zp, "r") as z:
+        mod_id = json.loads(z.read("mod.json").decode("utf-8"))["id"]
+        mf_md5 = hashlib.md5(z.read("META-HMGAPI/manifest.json")).hexdigest()
+        mod_lines.append(f"{mod_id} {mf_md5}")
+with open(mod_stamps_out, "w", encoding="utf-8") as f:
+    f.write("\n".join(mod_lines) + "\n")
+PY
 
 # Interactive NEMESIS Package Store USB list stick descriptor
 TODAY=$(date -u '+%Y-%m-%d')

@@ -2,15 +2,16 @@
 # Gen5W Suite Unified One-Tap Installer (executed by NEMESIS USB Handler as root).
 #
 # 1. Uninstalls legacy/competing standalone NEMESIS packages if installed.
-# 2. Installs or updates HMG-API Core 2.0.0-alpha.3 (HMG-API 2.0 + Home Wi-Fi + BLE #173 + Launcher #303/#304).
-# 3. Verifies/enables the car's hook map (260507 + 260903) and pre-grants
-#    owner permissions for comfort and EV preconditioning commands.
-# 4. Installs all signed suite mods (preserving existing user settings across
-#    author-key migrations and migrating standalone eqengine/comfort settings), seeds
-#    hmgapi-openlink into overrides.allow_cellular, and runs a single atomic
-#    `hmgapid engine apply`.
-# 5. Syncs mod APKs and NEMESIS Manager package listings, then prompts for one
-#    head-unit restart.
+# 2. Installs or updates HMG-API Core 2.0.0-alpha.4 incrementally (skipping reinstall when
+#    HMGAPI/CORE_STAMP and on-unit binaries already match), driving HMG-API 2.0's full-screen
+#    ProgressActivity across the entire 12-step suite installation without premature reboot prompts.
+# 3. Verifies/enables the car's hook map (260507 + 260903) and pre-grants owner permissions
+#    incrementally (skipping redundant JVM calls when already configured).
+# 4. Installs changed signed suite mods (skipping unchanged mods whose META-HMGAPI/manifest.json
+#    already matches HMGAPI/MOD_STAMPS, while preserving settings across author-key migrations),
+#    seeds hmgapi-openlink into overrides.allow_cellular, and runs one atomic `hmgapid engine apply`.
+# 5. Syncs mod APKs and NEMESIS Manager package listings, then marks ProgressActivity done so
+#    the owner can tap "Restart now" safely at the very end.
 
 umask 077
 export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
@@ -23,17 +24,43 @@ esac
 cd "$USB" || exit 1
 USB=$PWD
 
-mkdir -p /data/hmgapi
+SUITE_VER="1.1.35"
+CORE_VER="2.0.0-alpha.4"
+SUITE_STEPS=12
+SUITE_PID=$$
+SUITE_TITLE="Installing Gen5W Suite v${SUITE_VER}"
+SUITE_DONE_TITLE="Gen5W Suite v${SUITE_VER} installed"
+SUITE_FAIL_TITLE="Gen5W Suite v${SUITE_VER} wasn't installed"
+
+mkdir -p /data/hmgapi/public
+chmod 711 /data/hmgapi/. 2>/dev/null
+chmod 755 /data/hmgapi/public 2>/dev/null
 LOG=/data/hmgapi/suite-install.log
-echo "=== Gen5W Suite install $(date) from $USB ===" > "$LOG"
+PROGRESS_FILE=/data/hmgapi/public/progress
+echo "=== Gen5W Suite v${SUITE_VER} install $(date) from $USB ===" > "$LOG"
 
 SUITE_UUID="28ad71e0-07c0-8e61-8bf3-380cc71f9280"
 SUITE_V2_UUID="5aa22839-7070-8177-9660-14941b7463c5"
 SUITE_V3_UUID="8c82dc63-8f40-8543-b2f4-672f57db9d61"
 
+P_OP="install"
+[ -f /data/hmgapi/installed.txt ] && P_OP="update"
+P_STEP=0
+P_TEXT=""
+P_STATE="running"
+P_RESULT=""
+P_RESTART="no"
+P_SHOWN=""
+P_CUR_TITLE="$SUITE_TITLE"
+
 msg() {
     echo "$1"
     echo "$(date '+%H:%M:%S') $1" >> "$LOG"
+}
+
+sum_file() {
+    set -- $(md5 "$1" 2>/dev/null)
+    echo "$1"
 }
 
 toast() {
@@ -44,15 +71,91 @@ toast() {
     fi
 }
 
+suite_progress_write() {
+    {
+        echo "op=$P_OP"
+        echo "version=$SUITE_VER"
+        echo "title=$P_CUR_TITLE"
+        echo "step=$P_STEP"
+        echo "steps=$SUITE_STEPS"
+        echo "text=$P_TEXT"
+        echo "state=$P_STATE"
+        echo "result=$P_RESULT"
+        echo "restart=$P_RESTART"
+        echo "source=usb"
+        echo "pid=$SUITE_PID"
+        echo "shown=$P_SHOWN"
+    } > "${PROGRESS_FILE}.new" 2>/dev/null \
+        && chmod 644 "${PROGRESS_FILE}.new" \
+        && mv "${PROGRESS_FILE}.new" "$PROGRESS_FILE" 2>/dev/null
+}
+
+GEAR_BUILDS="031c413cad00994e47abf7b0cb0a1b91 05a63aacb68fddd4f31f3ab737638c77 0991b7af01146bf54f3fcc8e1b73ca68"
+GEAR_BUILDS="$GEAR_BUILDS 154d71db3bf9e7560758e323af6482a4 1eda44002b70be8bd693cbe9cb2d6742 2c432b9b9187b5e79937dbaa88ce0618"
+GEAR_BUILDS="$GEAR_BUILDS 2e86536759f7f00c16ad111c69f6b41e 3062920642cde523a17b500740d109cb 3f6c3bf1258723cfa2a6dc75280f19fb"
+GEAR_BUILDS="$GEAR_BUILDS 6547c9802fefc0b217bb83829f0ad2ad 6835278a0bf38a81aaf54c6b4387c9f8 6a8b149291a76de52a00656728f4017e"
+GEAR_BUILDS="$GEAR_BUILDS 6ce5b26455a52f72de69ee0a7e82e861 7c99638e39c369c45fab9c485b103cf0 7e24fd9ed2b763e4437b387606f7ecc8"
+GEAR_BUILDS="$GEAR_BUILDS 85f94dc6b9f7b331b8edcb0ec2183261 8be85094a396c2a62380e32974befd7f a0de8ed6a423c24af19565b184fd112e"
+GEAR_BUILDS="$GEAR_BUILDS c08ee753b357b2b88c27972ddef895e1 c76b8209ef171739b177eb14e8df61dd da5c4d37f1b5509cc74af65245292a32"
+GEAR_BUILDS="$GEAR_BUILDS e4228caf0c7296955647cfd161c31d31 efbfceed274a0b58d092e89aeaa8c66e fbde8503ded1f0575b9be2d866af9b29"
+GEAR_BUILDS="$GEAR_BUILDS fd4b72063da9bbd799b4cbe14319468b"
+
+suite_in_park() {
+    local m r
+    if [ -x /system/bin/hmgapid ]; then
+        case "$(/system/bin/hmgapid vehicle gear.park 2>/dev/null)" in
+            *"gear.park 1"*) return 0 ;;
+            *"gear.park 0"*) return 1 ;;
+        esac
+    fi
+    m=$(sum_file /system/framework/automotive.odex)
+    [ -n "$m" ] || return 1
+    case "$GEAR_BUILDS" in
+        *"$m"*) ;;
+        *) return 1 ;;
+    esac
+    r=$(service call com.hkmc.micom.system 36 2>/dev/null) || return 1
+    case "$r" in
+        *"Parcel(00000000 00000001"*) return 0 ;;
+    esac
+    return 1
+}
+
+suite_progress_show() {
+    [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] || return 0
+    case "$(pm path hmgapi.app 2>/dev/null)" in
+        package:*) ;;
+        *) return 0 ;;
+    esac
+    suite_in_park || return 0
+    if am start -n hmgapi.app/.ProgressActivity >/dev/null 2>&1; then
+        P_SHOWN=1
+        suite_progress_write
+    fi
+}
+
+suite_progress() {
+    P_STEP=$1
+    P_TEXT=$2
+    msg "[$1/$SUITE_STEPS] $2"
+    suite_progress_write
+}
+
 finish_log() {
     if [ -d "$USB/HMGAPI" ]; then
         cp "$LOG" "$USB/HMGAPI/suite-install.log" >/dev/null 2>&1
+        cp "$LOG" "$USB/HMGAPI/install.log" >/dev/null 2>&1
     fi
     sync
 }
 
 fail_install() {
     msg "FAIL: $1"
+    P_STATE="failed"
+    P_CUR_TITLE="$SUITE_FAIL_TITLE"
+    P_RESULT="$1"
+    P_RESTART="no"
+    suite_progress_write
     toast "Gen5W Suite install failed: $1"
     finish_log
     exit 1
@@ -64,7 +167,11 @@ NEMESIS=/system/xbin/nemesis
 
 [ -f "$USB/packages/hmgapi.zip" ] || fail_install "Missing packages/hmgapi.zip on USB"
 
-toast "Gen5W Suite: installing HMG-API + mods (please wait ~30s)..."
+suite_progress 1 "Checking head unit and legacy packages"
+suite_progress_show
+if [ -z "$P_SHOWN" ]; then
+    toast "Gen5W Suite v${SUITE_VER}: installing HMG-API + mods..."
+fi
 
 # Preserve standalone NEMESIS eqengine presets & comfort.gen5w settings before uninstalling
 rm -rf /data/hmgapi/eqengine-migrate
@@ -171,15 +278,80 @@ if [ "$(getprop sys.boot_completed)" = 1 ]; then
 fi
 rm -rf /data/local/coldstart-heat /data/leafia /data/evergreen >/dev/null 2>&1
 
-# 2. Install or update HMG-API Core 2.0.0-alpha.3 via NEMESIS
-if [ -f /data/nemesis/apps/hmgapi/NEMESIS.data ]; then
-    msg "Updating HMG-API Core from packages/hmgapi.zip"
-    out=$(HMGAPI_WITH_NEMESIS=1 "$NEMESIS" install --update --force --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API update failed: $out"
+# 2. Install or update HMG-API Core 2.0.0-alpha.4 via NEMESIS (or skip when verified up to date)
+core_up_to_date() {
+    local k v want_ver="" ok_stamp=0
+    [ ! -f "$USB/HMGAPI/FORCE_REINSTALL" ] && [ ! -f "$USB/HMGAPI/RESET_SETTINGS" ] || return 1
+    [ -s "$USB/HMGAPI/CORE_STAMP" ] && [ -s /data/hmgapi/.suite-core-stamp ] || return 1
+    [ "$(cat "$USB/HMGAPI/CORE_STAMP" 2>/dev/null)" = "$(cat /data/hmgapi/.suite-core-stamp 2>/dev/null)" ] || return 1
+    [ -f /data/nemesis/apps/hmgapi/NEMESIS.data ] && [ -f /data/hmgapi/installed.txt ] || return 1
+    [ ! -f /data/hmgapi/public/HmgApi.apk ] || return 1
+    if [ "$(getprop sys.boot_completed)" = 1 ]; then
+        case "$(pm path hmgapi.app 2>/dev/null)" in
+            package:*) ;;
+            *) return 1 ;;
+        esac
+    fi
+    while read -r k v; do
+        case "$k" in
+            version)
+                want_ver=$v
+                grep -q "^version $v$" /data/hmgapi/installed.txt 2>/dev/null || return 1
+                ok_stamp=1 ;;
+            hmgapid)
+                [ "$(sum_file /system/bin/hmgapid)" = "$v" ] || return 1 ;;
+            lpatch)
+                [ "$(sum_file /system/bin/lpatch)" = "$v" ] || return 1 ;;
+            app_process)
+                [ "$(sum_file /system/bin/app_process)" = "$v" ] || [ "$(sum_file /system/bin/app_process.real)" = "$v" ] || return 1 ;;
+            libhmgapi_hook.so)
+                [ "$(sum_file /system/lib/libhmgapi_hook.so)" = "$v" ] || return 1 ;;
+            hmgapi-hook.jar)
+                [ "$(sum_file /system/framework/hmgapi-hook.jar)" = "$v" ] || return 1 ;;
+            HmgApi.apk)
+                [ "$(sum_file /data/hmgapi/HmgApi.apk)" = "$v" ] || return 1 ;;
+        esac
+    done < "$USB/HMGAPI/CORE_STAMP"
+    [ "$ok_stamp" = 1 ] && [ -n "$want_ver" ]
+}
+
+CORE_UPDATED=0
+CORE_STATUS="unchanged"
+if core_up_to_date; then
+    suite_progress 2 "HMG-API Core ${CORE_VER} already up to date (skipping reinstall)"
 else
-    msg "Installing HMG-API Core from packages/hmgapi.zip"
-    out=$(HMGAPI_WITH_NEMESIS=1 "$NEMESIS" install --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API install failed: $out"
+    CORE_UPDATED=1
+    if [ -f /data/nemesis/apps/hmgapi/NEMESIS.data ]; then
+        CORE_STATUS="updated"
+        suite_progress 2 "Updating HMG-API Core to ${CORE_VER}"
+        out=$(HMGAPI_WITH_NEMESIS=1 \
+              HMGAPI_SUITE_MANAGED=1 \
+              HMGAPI_SUITE_PID="$SUITE_PID" \
+              HMGAPI_SUITE_STEPS="$SUITE_STEPS" \
+              HMGAPI_SUITE_STEP=2 \
+              HMGAPI_SUITE_TITLE="$SUITE_TITLE" \
+              HMGAPI_SUITE_FAIL_TITLE="$SUITE_FAIL_TITLE" \
+              HMGAPI_SOURCE=usb \
+              "$NEMESIS" install --update --force --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API update failed: $out"
+    else
+        CORE_STATUS="installed"
+        suite_progress 2 "Installing HMG-API Core ${CORE_VER}"
+        out=$(HMGAPI_WITH_NEMESIS=1 \
+              HMGAPI_SUITE_MANAGED=1 \
+              HMGAPI_SUITE_PID="$SUITE_PID" \
+              HMGAPI_SUITE_STEPS="$SUITE_STEPS" \
+              HMGAPI_SUITE_STEP=2 \
+              HMGAPI_SUITE_TITLE="$SUITE_TITLE" \
+              HMGAPI_SUITE_FAIL_TITLE="$SUITE_FAIL_TITLE" \
+              HMGAPI_SOURCE=usb \
+              "$NEMESIS" install --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API install failed: $out"
+    fi
+    msg "$out"
+    if [ -s "$USB/HMGAPI/CORE_STAMP" ]; then
+        cp "$USB/HMGAPI/CORE_STAMP" /data/hmgapi/.suite-core-stamp 2>/dev/null
+        chmod 600 /data/hmgapi/.suite-core-stamp 2>/dev/null
+    fi
 fi
-msg "$out"
 
 # Ensure Zygote hook boot guard is cleared and hooks are enabled
 mkdir -p /data/hmgapi/hook
@@ -228,6 +400,9 @@ if ! "$HMGAPID" ping >/dev/null 2>&1; then
 fi
 "$HMGAPID" ping >/dev/null 2>&1 || fail_install "hmgapid daemon did not start"
 
+# Open/re-open ProgressActivity now that HmgApi.apk and hmgapid are guaranteed up
+suite_progress_show
+
 # Clear any pending trial/interrupted journal before installing mods
 if [ -f /data/hmgapi/state/journal.json ]; then
     msg "Clearing prior engine journal"
@@ -245,24 +420,7 @@ for mod_dir in /data/hmgapi/mods/*; do
     esac
 done
 
-# 3. Activate car hook map (260507 + 260903) and pre-grant owner command switches
-msg "Configuring hook map verification and owner command permissions"
-"$HMGAPID" allow testing_maps on >> "$LOG" 2>&1
-"$HMGAPID" allow block_ambient_light off >> "$LOG" 2>&1
-"$HMGAPID" engine verify-map >> "$LOG" 2>&1 || msg "note: verify-map reported warnings (testing_maps is on)"
-
-for sw in \
-    startup_notice \
-    cmd.hmgapi-comfort.startup_notice \
-    cmd.hmgapi-comfort.seat_heat \
-    cmd.hmgapi-comfort.seat_vent \
-    cmd.hmgapi-comfort.wheel_heat \
-    cmd.egmp-aa-ev.conditioning
-do
-    "$HMGAPID" allow "$sw" on >> "$LOG" 2>&1
-done
-
-# If upgrading from AwsomeFox aa-dpi 0.2.x or an earlier build with tap_limit=true default (or RESET_SETTINGS), apply DPI 200 + tap_limit=false + 60fps
+# Handle RESET_SETTINGS before permission/settings seeding so markers reset cleanly
 mkdir -p /data/hmgapi/settings
 if [ -f "$USB/HMGAPI/RESET_SETTINGS" ]; then
     msg "HMGAPI/RESET_SETTINGS found on USB: resetting mod settings to suite defaults"
@@ -274,19 +432,64 @@ if [ -f "$USB/HMGAPI/RESET_SETTINGS" ]; then
           /data/hmgapi/settings/light-vibes.json \
           /data/hmgapi/settings/eq-engine.json \
           /data/hmgapi/settings/.ble_seeded \
+          /data/hmgapi/settings/.suite_allow_checked \
           /data/hmgapi/settings/.openlink_cellular_seeded \
           /data/hmgapi/settings/.brake_indicator_cellular_seeded
     rm -rf /data/hmgapi/eqengine-migrate /data/eqengine/settings
-elif [ -f /data/hmgapi/mods/aa-dpi/mod.json ] && grep -q '"0\.2\.' /data/hmgapi/mods/aa-dpi/mod.json 2>/dev/null; then
-    msg "Upgrading aa-dpi from 0.2.x -> 0.3.0: applying DPI 200, tap_limit=false, 60fps window"
-    echo '{"dpi": 200, "real_dpi": "same", "tap_limit": false, "video_window": 6}' > /data/hmgapi/settings/aa-dpi.json
-    chmod 600 /data/hmgapi/settings/aa-dpi.json
-elif [ -f /data/hmgapi/mods/aa-dpi/settings.json ] && [ -f /data/hmgapi/settings/aa-dpi.json ] \
-     && grep -q '"default": true' /data/hmgapi/mods/aa-dpi/settings.json 2>/dev/null \
-     && grep -q '"tap_limit": *true' /data/hmgapi/settings/aa-dpi.json 2>/dev/null; then
-    msg "Migrating aa-dpi tap_limit default to off"
-    echo '{"dpi": 200, "real_dpi": "same", "tap_limit": false, "video_window": 6}' > /data/hmgapi/settings/aa-dpi.json
-    chmod 600 /data/hmgapi/settings/aa-dpi.json
+fi
+
+# 3. Activate car hook map (260507 + 260903) and pre-grant owner command switches incrementally
+suite_progress 3 "Configuring hook map and vehicle permissions"
+
+ensure_allow() {
+    local sw=$1 want=$2
+    if [ ! -f "$USB/HMGAPI/FORCE_REINSTALL" ]; then
+        if [ "$want" = on ] && [ -f "/data/hmgapi/settings/allow/$sw" ]; then
+            return 0
+        fi
+        if [ "$want" = off ] && [ -f /data/hmgapi/settings/.suite_allow_checked ] && [ ! -e "/data/hmgapi/settings/allow/$sw" ]; then
+            return 0
+        fi
+    fi
+    "$HMGAPID" allow "$sw" "$want" >> "$LOG" 2>&1
+}
+
+ensure_allow testing_maps on
+ensure_allow block_ambient_light off
+
+if [ "$CORE_UPDATED" = 1 ] || [ -f "$USB/HMGAPI/FORCE_REINSTALL" ] || [ ! -f /data/hmgapi/state/map-check.json ] \
+   || ! grep -q '"ok": *true' /data/hmgapi/state/map-check.json 2>/dev/null; then
+    "$HMGAPID" engine verify-map >> "$LOG" 2>&1 || msg "note: verify-map reported warnings (testing_maps is on)"
+else
+    msg "Hook map already verified for this car (skipping re-verification)"
+fi
+
+for sw in \
+    startup_notice \
+    cmd.hmgapi-comfort.startup_notice \
+    cmd.hmgapi-comfort.seat_heat \
+    cmd.hmgapi-comfort.seat_vent \
+    cmd.hmgapi-comfort.wheel_heat \
+    cmd.egmp-aa-ev.conditioning
+do
+    ensure_allow "$sw" on
+done
+: > /data/hmgapi/settings/.suite_allow_checked
+chmod 600 /data/hmgapi/settings/.suite_allow_checked
+
+# If upgrading from AwsomeFox aa-dpi 0.2.x or an earlier build with tap_limit=true default, apply DPI 200 + tap_limit=false + 60fps
+if [ ! -f "$USB/HMGAPI/RESET_SETTINGS" ]; then
+    if [ -f /data/hmgapi/mods/aa-dpi/mod.json ] && grep -q '"0\.2\.' /data/hmgapi/mods/aa-dpi/mod.json 2>/dev/null; then
+        msg "Upgrading aa-dpi from 0.2.x -> 0.3.0: applying DPI 200, tap_limit=false, 60fps window"
+        echo '{"dpi": 200, "real_dpi": "same", "tap_limit": false, "video_window": 6}' > /data/hmgapi/settings/aa-dpi.json
+        chmod 600 /data/hmgapi/settings/aa-dpi.json
+    elif [ -f /data/hmgapi/mods/aa-dpi/settings.json ] && [ -f /data/hmgapi/settings/aa-dpi.json ] \
+         && grep -q '"default": true' /data/hmgapi/mods/aa-dpi/settings.json 2>/dev/null \
+         && grep -q '"tap_limit": *true' /data/hmgapi/settings/aa-dpi.json 2>/dev/null; then
+        msg "Migrating aa-dpi tap_limit default to off"
+        echo '{"dpi": 200, "real_dpi": "same", "tap_limit": false, "video_window": 6}' > /data/hmgapi/settings/aa-dpi.json
+        chmod 600 /data/hmgapi/settings/aa-dpi.json
+    fi
 fi
 
 # Seed Bluetooth LE switch (Settings > Vehicle > Bluetooth LE (testing)) on once so BLE mods work immediately while remaining toggleable
@@ -304,15 +507,50 @@ if [ ! -f /data/hmgapi/settings/adb.json ]; then
     chmod 600 /data/hmgapi/settings/adb.json
 fi
 
-# 4. Install all signed suite mods in dependency order (preserving settings across author-key transitions)
+# 4. Install or skip signed suite mods in dependency order (preserving settings across author-key transitions)
 VYSSE_UUID="7251ce71-a146-8a1e-958b-dbffc6af7359"
 EGMP_UUID="839375d3-8aea-884a-a9e9-c79964fe5d88"
+MODS_UPDATED=0
+MODS_UNCHANGED=0
+
+expected_mod_stamp() {
+    local target=$1 mid msum
+    [ -s "$USB/HMGAPI/MOD_STAMPS" ] || return 1
+    while read -r mid msum; do
+        if [ "$mid" = "$target" ] && [ -n "$msum" ]; then
+            echo "$msum"
+            return 0
+        fi
+    done < "$USB/HMGAPI/MOD_STAMPS"
+    return 1
+}
+
+mod_up_to_date() {
+    local id=$1 expected_uuid=$2 want_sum cur_sum
+    [ ! -f "$USB/HMGAPI/FORCE_REINSTALL" ] && [ ! -f "$USB/HMGAPI/RESET_SETTINGS" ] || return 1
+    [ -f "/data/hmgapi/mods/$id/mod.json" ] && [ -f "/data/hmgapi/mods/$id/META-HMGAPI/manifest.json" ] || return 1
+    grep -q "$expected_uuid" "/data/hmgapi/mods/$id/META-HMGAPI/manifest.json" 2>/dev/null || return 1
+    want_sum=$(expected_mod_stamp "$id") || return 1
+    cur_sum=$(sum_file "/data/hmgapi/mods/$id/META-HMGAPI/manifest.json")
+    [ -n "$cur_sum" ] && [ "$cur_sum" = "$want_sum" ]
+}
 
 install_suite_mod() {
-    local id=$1 zip=$2 expected_uuid=$3 was_off=0 out
+    local step_num=$1 label=$2 id=$3 zip=$4 expected_uuid=$5 was_off=0 out
     [ -f "$zip" ] || fail_install "Missing mod package $zip"
+    [ -f "/data/hmgapi/mods/$id/.disabled" ] && was_off=1
+
+    if mod_up_to_date "$id" "$expected_uuid"; then
+        suite_progress "$step_num" "$label already up to date"
+        if [ -f "$USB/HMGAPI/ENABLE_ALL" ]; then
+            rm -f "/data/hmgapi/mods/$id/.disabled"
+        fi
+        MODS_UNCHANGED=$((MODS_UNCHANGED + 1))
+        return 0
+    fi
+
+    suite_progress "$step_num" "Installing $label"
     if [ -d "/data/hmgapi/mods/$id" ]; then
-        [ -f "/data/hmgapi/mods/$id/.disabled" ] && was_off=1
         if ! grep -q "$expected_uuid" "/data/hmgapi/mods/$id/META-HMGAPI/manifest.json" 2>/dev/null; then
             msg "Migrating $id to author key $expected_uuid (preserving settings)"
             "$HMGAPID" engine remove "$id" --from-nemesis >> "$LOG" 2>&1
@@ -333,15 +571,16 @@ install_suite_mod() {
     else
         rm -f "/data/hmgapi/mods/$id/.disabled"
     fi
+    MODS_UPDATED=$((MODS_UPDATED + 1))
 }
 
-install_suite_mod wireless-carplay-aa "$USB/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip" "$SUITE_V2_UUID"
-install_suite_mod adb                 "$USB/HMGAPI/updates/02-adb.hmgapi.zip"                 "$VYSSE_UUID"
-install_suite_mod aa-dpi              "$USB/HMGAPI/updates/03-aa-dpi.hmgapi.zip"              "$SUITE_UUID"
-install_suite_mod egmp-aa-ev          "$USB/HMGAPI/updates/04-egmp-aa-ev.hmgapi.zip"          "$EGMP_UUID"
-install_suite_mod hmgapi-comfort      "$USB/HMGAPI/updates/05-hmgapi-comfort.hmgapi.zip"      "$SUITE_V2_UUID"
-install_suite_mod light-vibes         "$USB/HMGAPI/updates/06-light-vibes.hmgapi.zip"         "$SUITE_UUID"
-install_suite_mod eq-engine           "$USB/HMGAPI/updates/07-eq-engine.hmgapi.zip"           "$SUITE_V2_UUID"
+install_suite_mod 4  "Wireless CarPlay + Android Auto" wireless-carplay-aa "$USB/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip" "$SUITE_V2_UUID"
+install_suite_mod 5  "ADB over Wi-Fi / USB"            adb                 "$USB/HMGAPI/updates/02-adb.hmgapi.zip"                 "$VYSSE_UUID"
+install_suite_mod 6  "Android Auto DPI"                aa-dpi              "$USB/HMGAPI/updates/03-aa-dpi.hmgapi.zip"              "$SUITE_UUID"
+install_suite_mod 7  "EV Routing for Android Auto"     egmp-aa-ev          "$USB/HMGAPI/updates/04-egmp-aa-ev.hmgapi.zip"          "$EGMP_UUID"
+install_suite_mod 8  "Comfort & Startup"               hmgapi-comfort      "$USB/HMGAPI/updates/05-hmgapi-comfort.hmgapi.zip"      "$SUITE_V2_UUID"
+install_suite_mod 9  "Light Vibes"                     light-vibes         "$USB/HMGAPI/updates/06-light-vibes.hmgapi.zip"         "$SUITE_UUID"
+install_suite_mod 10 "EQ Engine"                       eq-engine           "$USB/HMGAPI/updates/07-eq-engine.hmgapi.zip"           "$SUITE_V2_UUID"
 
 # Seed hmgapi-openlink (and brake-indicator-gen5w when installed) into hmgapi.json overrides.allow_cellular once
 # (toggleable anytime in Settings > Home Wi-Fi > Mobile data)
@@ -399,10 +638,11 @@ if [ -d /data/hmgapi/mods/brake-indicator-gen5w ]; then
 fi
 
 # 5. Single atomic engine apply + mod APKs + NEMESIS package listing sync
-msg "Applying all enabled mods in a single transaction"
+suite_progress 11 "Applying enabled mods to head unit"
 out=$("$HMGAPID" engine apply --gear-unknown-ok 2>&1) || fail_install "engine apply failed: $out"
 msg "$out"
 
+suite_progress 12 "Syncing companion apps and NEMESIS package list"
 if [ "$(getprop sys.boot_completed)" = 1 ]; then
     msg "Syncing mod companion APKs"
     out=$("$HMGAPID" engine apps 2>&1) || msg "note: engine apps: $out"
@@ -412,7 +652,7 @@ fi
 # Restore any migrated EQ Engine presets/settings and set com.eqengine.app ownership
 mkdir -p /data/eqengine/settings /data/eqengine/state
 mkdir -p /dev/eqengine/cpw /dev/eqengine/share 2>/dev/null
-chmod 755 /data/eqengine /data/eqengine/state 2>/dev/null
+chmod 755 /data/eqengine/. /data/eqengine/state 2>/dev/null
 chmod 755 /dev/eqengine /dev/eqengine/cpw /dev/eqengine/share 2>/dev/null
 if [ -d /data/hmgapi/eqengine-migrate ]; then
     for eqf in /data/hmgapi/eqengine-migrate/*; do
@@ -445,9 +685,21 @@ msg "$out"
 # Restart vehicle hub service so updated Hub/Comfort commands are live immediately
 "$HMGAPID" service-restart hmgapi vehicle >/dev/null 2>&1
 
-msg "=== Gen5W Suite install complete! Restart the head unit once to activate hooks. ==="
-toast "Gen5W Suite installed! Restart the head unit once to activate all mods."
+msg "=== Gen5W Suite v${SUITE_VER} install complete (Core ${CORE_VER}: ${CORE_STATUS}; ${MODS_UPDATED} mod(s) updated, ${MODS_UNCHANGED} unchanged)! ==="
 finish_log
+
+P_STEP=$SUITE_STEPS
+P_STATE="done"
+P_CUR_TITLE="$SUITE_DONE_TITLE"
+P_RESULT="HMG-API ${CORE_VER} (${CORE_STATUS}); ${MODS_UPDATED} mod(s) updated, ${MODS_UNCHANGED} unchanged."
+if [ -f "$USB/HMGAPI/AUTO_REBOOT" ]; then
+    P_RESTART="auto"
+else
+    P_RESTART="owner"
+fi
+suite_progress_write
+suite_progress_show
+toast "Gen5W Suite v${SUITE_VER} installed! Restart the head unit once to activate all mods."
 
 if [ -f "$USB/HMGAPI/AUTO_REBOOT" ]; then
     sleep 2

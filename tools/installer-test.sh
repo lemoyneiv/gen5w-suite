@@ -132,11 +132,21 @@ chmod 755 "$R/system/xbin/nemesis"
 
 cat > "$R/system/bin/hmgapid" <<EOF
 #!/bin/sh
+if [ "\$1" = "vehicle" ] && [ "\$2" = "gear.park" ]; then
+    echo "gear.park 1"
+    exit 0
+fi
 echo "hmgapid \$*" >> "$T/events.log"
 exit 0
 EOF
 chmod 755 "$R/system/bin/hmgapid"
 
+cat > "$BIN/md5" <<'EOF'
+#!/bin/sh
+[ -f "$1" ] || exit 1
+set -- $(md5sum "$1")
+echo "$1 $2"
+EOF
 cat > "$BIN/getprop" <<'EOF'
 #!/bin/sh
 [ "$1" = "sys.boot_completed" ] && echo 1
@@ -158,11 +168,12 @@ elif [ "\$1" = "install" ]; then
     echo "Success"
 fi
 EOF
-cat > "$BIN/am" <<'EOF'
+cat > "$BIN/am" <<EOF
 #!/bin/sh
+echo "am \$*" >> "$T/events.log"
 exit 0
 EOF
-chmod 755 "$BIN/getprop" "$BIN/setprop" "$BIN/pm" "$BIN/am"
+chmod 755 "$BIN/md5" "$BIN/getprop" "$BIN/setprop" "$BIN/pm" "$BIN/am"
 
 mkdir -p "$R/data/hmgapi/public" "$R/data/hmgapi/hook" "$R/data/hmgapi/mods/brake-indicator-gen5w" "$R/dev"
 : > "$R/data/hmgapi/HmgApi.apk"
@@ -276,5 +287,86 @@ has "RESET_SETTINGS re-seeds allow ble on" "hmgapid allow ble on" "$(cat "$T/eve
 check "RESET_SETTINGS cleared EQ Engine migrated preset1.txt" \
     "no" \
     "$([ -f "$R/data/eqengine/settings/preset1.txt" ] && echo yes || echo no)"
+rm -f "$USB/HMGAPI/RESET_SETTINGS"
+
+# Verify full-suite HMG-API 2.0 ProgressActivity file & launch behavior, plus fast incremental skip logic
+pv() { while IFS="=" read -r k v; do [ "$k" = "$1" ] && { echo "$v"; return; }; done < "$R/data/hmgapi/public/progress"; }
+check "ProgressActivity completed at step 12 of 12 with owner restart" \
+    "done|12|12|owner|Gen5W Suite v1.1.35 installed" \
+    "$(pv state)|$(pv step)|$(pv steps)|$(pv restart)|$(pv title)"
+has "launched hmgapi.app/.ProgressActivity in Park" "am start -n hmgapi.app/.ProgressActivity" "$(cat "$T/events.log")"
+check "wrote both suite-install.log and install.log on USB" "yes" \
+    "$([ -s "$USB/HMGAPI/suite-install.log" ] && [ -s "$USB/HMGAPI/install.log" ] && echo yes || echo no)"
+
+# Populate CORE_STAMP, MOD_STAMPS, map-check.json, and settings/allow/* to simulate an installed v1.1.35 unit,
+# then mutate ONLY wireless-carplay-aa's stamp so 1 mod updates while Core + 6 unchanged mods + verify-map + allow are skipped!
+mkdir -p "$R/system/lib" "$R/system/framework" "$R/data/hmgapi/state" "$R/data/hmgapi/settings/allow"
+for f in "$R/system/bin/lpatch" "$R/system/bin/app_process" "$R/system/lib/libhmgapi_hook.so" "$R/system/framework/hmgapi-hook.jar"; do
+    printf 'core-bin-%s\n' "${f##*/}" > "$f"
+done
+printf 'version 2.0.0-alpha.4\n' > "$R/data/hmgapi/installed.txt"
+cat > "$USB/HMGAPI/CORE_STAMP" <<EOF
+version 2.0.0-alpha.4
+hmgapid $(md5sum < "$R/system/bin/hmgapid" | cut -c1-32)
+lpatch $(md5sum < "$R/system/bin/lpatch" | cut -c1-32)
+app_process $(md5sum < "$R/system/bin/app_process" | cut -c1-32)
+libhmgapi_hook.so $(md5sum < "$R/system/lib/libhmgapi_hook.so" | cut -c1-32)
+hmgapi-hook.jar $(md5sum < "$R/system/framework/hmgapi-hook.jar" | cut -c1-32)
+HmgApi.apk $(md5sum < "$R/data/hmgapi/HmgApi.apk" | cut -c1-32)
+EOF
+cp "$USB/HMGAPI/CORE_STAMP" "$R/data/hmgapi/.suite-core-stamp"
+printf '{"ok": true}\n' > "$R/data/hmgapi/state/map-check.json"
+for sw in testing_maps startup_notice cmd.hmgapi-comfort.startup_notice cmd.hmgapi-comfort.seat_heat cmd.hmgapi-comfort.seat_vent cmd.hmgapi-comfort.wheel_heat cmd.egmp-aa-ev.conditioning; do
+    : > "$R/data/hmgapi/settings/allow/$sw"
+done
+
+: > "$USB/HMGAPI/MOD_STAMPS"
+for pair in \
+    "wireless-carplay-aa:5aa22839-7070-8177-9660-14941b7463c5" \
+    "adb:7251ce71-a146-8a1e-958b-dbffc6af7359" \
+    "aa-dpi:28ad71e0-07c0-8e61-8bf3-380cc71f9280" \
+    "egmp-aa-ev:839375d3-8aea-884a-a9e9-c79964fe5d88" \
+    "hmgapi-comfort:5aa22839-7070-8177-9660-14941b7463c5" \
+    "light-vibes:28ad71e0-07c0-8e61-8bf3-380cc71f9280" \
+    "eq-engine:5aa22839-7070-8177-9660-14941b7463c5"
+do
+    mid=${pair%%:*}
+    muuid=${pair#*:}
+    mkdir -p "$R/data/hmgapi/mods/$mid/META-HMGAPI"
+    printf '{"id": "%s", "version": "1.0.0"}\n' "$mid" > "$R/data/hmgapi/mods/$mid/mod.json"
+    printf '{"uuid": "%s", "mod": "%s"}\n' "$muuid" "$mid" > "$R/data/hmgapi/mods/$mid/META-HMGAPI/manifest.json"
+    if [ "$mid" = "wireless-carplay-aa" ]; then
+        printf '%s %s\n' "$mid" "ffffffffffffffffffffffffffffffff" >> "$USB/HMGAPI/MOD_STAMPS"
+    else
+        printf '%s %s\n' "$mid" "$(md5sum < "$R/data/hmgapi/mods/$mid/META-HMGAPI/manifest.json" | cut -c1-32)" >> "$USB/HMGAPI/MOD_STAMPS"
+    fi
+done
+
+: > "$T/events.log"
+sh "$USB/NEMESIS.sh" >/dev/null
+INC_EVENTS=$(cat "$T/events.log")
+hasnt "incremental run skipped unchanged HMG-API Core reinstall" "packages/hmgapi.zip" "$INC_EVENTS"
+hasnt "incremental run skipped already-verified hook map check" "verify-map" "$INC_EVENTS"
+hasnt "incremental run skipped already-configured allow switches" "hmgapid allow" "$INC_EVENTS"
+has "incremental run installed the 1 changed mod (wireless-carplay-aa)" "01-wireless-carplay-aa.hmgapi.zip" "$INC_EVENTS"
+hasnt "incremental run skipped unchanged adb" "02-adb.hmgapi.zip" "$INC_EVENTS"
+hasnt "incremental run skipped unchanged aa-dpi" "03-aa-dpi.hmgapi.zip" "$INC_EVENTS"
+hasnt "incremental run skipped unchanged egmp-aa-ev" "04-egmp-aa-ev.hmgapi.zip" "$INC_EVENTS"
+hasnt "incremental run skipped unchanged hmgapi-comfort" "05-hmgapi-comfort.hmgapi.zip" "$INC_EVENTS"
+hasnt "incremental run skipped unchanged light-vibes" "06-light-vibes.hmgapi.zip" "$INC_EVENTS"
+hasnt "incremental run skipped unchanged eq-engine" "07-eq-engine.hmgapi.zip" "$INC_EVENTS"
+has "incremental run still executed single engine apply" "hmgapid engine apply --gear-unknown-ok" "$INC_EVENTS"
+check "ProgressActivity result reports unchanged Core + 1 updated, 6 unchanged mods" \
+    "HMG-API 2.0.0-alpha.4 (unchanged); 1 mod(s) updated, 6 unchanged." \
+    "$(pv result)"
+
+# FORCE_REINSTALL overrides incremental skips
+: > "$USB/HMGAPI/FORCE_REINSTALL"
+: > "$T/events.log"
+sh "$USB/NEMESIS.sh" >/dev/null
+FORCE_EVENTS=$(cat "$T/events.log")
+has "FORCE_REINSTALL forces Core update" "packages/hmgapi.zip" "$FORCE_EVENTS"
+has "FORCE_REINSTALL forces all 7 mods to reinstall" "07-eq-engine.hmgapi.zip" "$FORCE_EVENTS"
+rm -f "$USB/HMGAPI/FORCE_REINSTALL"
 
 exit "$fail"
