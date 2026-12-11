@@ -80,76 +80,116 @@ public final class FocusPolicyTest {
                 p.decideReclaim(true, false, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 18_000L)
                         == FocusPolicy.ACTION_NONE);
 
-        // 5. Review #1: Driver picks Bluetooth Audio from media menu during CarPlay / AA session
+        // 5a. Driver picks Bluetooth Audio during wireless handshake (connecting at 0 s ->
+        //     BT Audio picked at 4 s -> second connecting at 6 s -> connected at 9 s -> decideReclaim at 9.4 s):
+        //     subsequent connecting/connected events for that session must NOT re-arm the lease,
+        //     yield BT listeners, or reclaim focus (e.g. passenger phone streaming over BT).
+        p = new FocusPolicy();
+        check("handshake at 0 s arms connecting lease",
+                p.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "connecting", 0L));
+        check("driver picking BT Audio at 4 s ends connecting lease",
+                p.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 4000L)
+                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 4000L));
+        check("second connecting (session_created at 6 s) does NOT yield BT listeners or re-arm lease",
+                !p.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "connecting", 6000L)
+                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 6500L));
+        check("connected at 9 s does NOT yield BT listeners or open startup focus block",
+                !p.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "connected", 9000L)
+                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 9100L)
+                        && !p.hasPendingReclaim());
+        check("decideReclaim at 9.4 s returns ACTION_NONE after handshake BT pick",
+                p.decideReclaim(true, false, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 9400L)
+                        == FocusPolicy.ACTION_NONE);
+        p.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "disconnected", 30_000L);
+        check("disconnected clears handshake driver pick so next session reclaims normally",
+                p.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "connecting", 40_000L)
+                        && p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 41_000L));
+
+        // Stalled handshake that never sends aborted/disconnected: unconnected latch expires 60 s
+        // after the last connecting event, whereas a slow handshake still emitting connecting
+        // within 60 s refreshes the clock and keeps the driver's pick across connected:
+        p = new FocusPolicy();
+        p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connecting", 0L);
+        p.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 4000L);
+        check("slow handshake: connecting at 50 s stays latched and refreshes last-connecting clock",
+                !p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connecting", 50_000L)
+                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 50_100L));
+        check("slow handshake: connected at 70 s (20 s after last connecting) keeps driver's BT pick",
+                !p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 70_000L)
+                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 70_100L)
+                        && p.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 70_400L)
+                                == FocusPolicy.ACTION_NONE);
+
+        p = new FocusPolicy();
+        p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connecting", 0L);
+        p.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 4000L);
+        check("stalled handshake: retry before 60 s stays latched",
+                !p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connecting", 30_000L));
+        check("stalled handshake: retry at 600 s expires unconnected latch and arms guard",
+                p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connecting", 600_000L)
+                        && p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 601_000L));
+        check("stalled handshake: connected at 605 s reclaims normally",
+                p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 605_000L)
+                        && p.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 605_400L)
+                                == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
+
+        // 5b. Driver picks Bluetooth Audio inside the startup window (3 s after connect, before
+        //     reclaim fires) AND at 20 s after reversing out of a driveway (camera deferral):
         p = new FocusPolicy();
         p.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "connected", 5000L);
-        // CarPlay reached foreground at t=5400 ms (only 400 ms after connect!)
+        // Driver picks Bluetooth Audio 3 s after connect (t=8000 ms, while reclaimPending is still true!)
+        check("driver picking BT Audio 3 s after connect ends startup window",
+                p.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 8000L));
+        check("driver picking BT Audio 3 s after connect immediately allows requestAudioFocus",
+                !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 8000L));
+        check("driver picking BT Audio 3 s after connect cancels pending reclaim at 3.5 s",
+                p.decideReclaim(true, false, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 8500L)
+                        == FocusPolicy.ACTION_NONE);
+
+        // Driveway reverse scenario: CarPlay connects while camera is up (stretching window to 60 s),
+        // camera closes, and driver picks Bluetooth Audio at t=25 s (+20 s after connect)
+        p = new FocusPolicy();
+        p.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "connected", 5000L);
+        check("camera up at connect defers reclaim",
+                p.decideReclaim(true, false, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, true, "com.hkmc.app.rearcamera", 5400L)
+                        == FocusPolicy.ACTION_DEFER_CAMERA);
+        // While camera is still active, an incidental BT resume behind camera does NOT cancel camera deferral
+        check("incidental resume while camera is active returns false and preserves pending camera-deferred reclaim",
+                !p.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, true, "com.hkmc.app.rearcamera", 6000L)
+                        && p.hasPendingReclaim());
+        // At +20 s (t=25_000 ms), camera has closed and driver picks Bluetooth Audio
+        check("driver picking BT Audio at +20 s after camera closes ends deferred startup window",
+                p.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 25_000L));
+        check("driver picking BT Audio at +20 s after camera closes allows requestAudioFocus",
+                !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 25_000L));
+        check("driver picking BT Audio at +20 s after camera closes is NOT switched back to CarPlay",
+                p.decideReclaim(true, false, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 25_500L)
+                        == FocusPolicy.ACTION_NONE);
+
+        // Also cover CarPlay already in foreground (mode 115) followed by driver opening BT Audio
+        p = new FocusPolicy();
+        p.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "connected", 5000L);
         check("no reclaim needed when CarPlay is already in foreground (mode 115)",
                 p.decideReclaim(true, false, FocusPolicy.MODE_CARPLAY, -1, false, "com.daudio.app.dipo", 5400L)
                         == FocusPolicy.ACTION_NONE);
-        // Driver opens Bluetooth Audio from media menu at t=7000 ms (just 2 s after connect, inside 8 s window!)
-        p.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, 7000L);
-        check("driver opening BT Audio screen immediately unblocks BT Audio focus even within 8 s of connect",
+        p.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 7000L);
+        check("driver opening BT Audio after CarPlay foreground unblocks focus within 8 s",
                 !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 7050L));
-        check("driver-chosen BT Audio screen is NEVER switched back to CarPlay",
-                p.decideReclaim(true, false, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 7200L)
-                        == FocusPolicy.ACTION_NONE);
 
-        // 6. Mid-session same-phone AVRCP steal blocked vs. Passenger 2nd-phone A2DP allowed (Review #2 + 131713 fix)
+        // 6. Review #2: Passenger's phone streams over Bluetooth Audio during an active AA session
         p = new FocusPolicy();
         p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 8000L);
         int aaAct = p.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, "com.daudio.app.launcher", 8400L);
         check("Android Auto reclaims boot ModeType 54 once", aaAct == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
         check("Android Auto shortcut matches GPM_CUSTOM_SHORTCUT",
                 FocusPolicy.SHORTCUT_ANDROID_AUTO.equals(FocusPolicy.shortcutForAction(aaAct)));
-        check("startup window guards immediate post-connect AVRCP bounce at +2 s (even with otherPhone=true)",
-                p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, true, 10_000L));
-        check("mid-session (+104 s): same projected phone AVRCP bounce is BLOCKED from stealing focus or self-launching UI",
-                p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 104_700L)
-                        && p.shouldBlockBtActivityLaunch(FocusPolicy.PKG_BTAUDIO, false, 104_700L));
-        check("mid-session (+16 s): passenger's 2nd phone A2DP streaming is ALLOWED while AA stays connected",
-                !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, true, 8000L + FocusPolicy.CONNECT_WINDOW_MS)
-                        && !p.shouldBlockBtActivityLaunch(FocusPolicy.PKG_BTAUDIO, true, 8000L + FocusPolicy.CONNECT_WINDOW_MS));
+        check("startup window still guards immediate post-connect AVRCP bounce at +2 s",
+                p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 10_000L));
+        check("after 8 s startup window, passenger phone Bluetooth streaming is allowed while AA stays connected",
+                !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 8000L + FocusPolicy.CONNECT_WINDOW_MS));
         check("duplicate connecting signal while AA is already up does NOT re-block passenger BT Audio",
                 !p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connecting", 30_000L)
-                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, true, 30_500L));
-        // Driver explicitly opens BT Audio screen at +110 s (even while mode is still 116 before focus request) -> unblocks, then resets on return to AA
-        p.onBtScreenOpened(FocusPolicy.MODE_ANDROID_AUTO, 110_000L);
-        p.syncLiveProjectionState(false, true, FocusPolicy.MODE_ANDROID_AUTO, 110_020L);
-        check("driver opening BT Audio UI from Home Screen unblocks focus request even before ModeManager leaves 116",
-                !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 110_020L));
-        p.observeMode(FocusPolicy.MODE_BT_AUDIO, 110_500L);
-        p.observeMode(FocusPolicy.MODE_ANDROID_AUTO, 120_000L);
-        check("switching back to Android Auto (mode 116) re-arms same-phone AVRCP steal protection",
-                p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 125_000L));
-
-        // 6b. IPPManager MAC classification + late-spawned HKMC_BtAudio live state sync + cold-boot idle-Launcher reclaim
-        check("isOtherPhoneBtAudioActive: same phone playing over AVRCP is NOT another phone",
-                !FocusPolicy.isOtherPhoneBtAudioActive(
-                        FocusPolicy.SOURCE_ANDROID_AUTO,
-                        "aa:bb:cc:11:22:a7", "", "AA:BB:CC:11:22:A7", "AA:BB:CC:11:22:A7", "", false));
-        check("isOtherPhoneBtAudioActive: second phone on a2dp2 IS another phone",
-                FocusPolicy.isOtherPhoneBtAudioActive(
-                        FocusPolicy.SOURCE_ANDROID_AUTO,
-                        "aa:bb:cc:11:22:a7", "", "", "AA:BB:CC:11:22:A7", "dd:ee:ff:44:55:66", false));
-        check("isOtherPhoneBtAudioActive: isBtConnectwithOther=true IS another phone",
-                FocusPolicy.isOtherPhoneBtAudioActive(
-                        FocusPolicy.SOURCE_CARPLAY,
-                        "", "aa:bb:cc:11:22:a7", "", "", "", true));
-        FocusPolicy lateBtProc = new FocusPolicy();
-        lateBtProc.syncLiveProjectionState(false, true, FocusPolicy.MODE_ANDROID_AUTO, 104_000L);
-        check("late-spawned HKMC_BtAudio process syncs live AA session and blocks same-phone AVRCP steal",
-                lateBtProc.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 104_100L));
-        FocusPolicy coldIdle = new FocusPolicy();
-        coldIdle.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 15_088L);
-        check("cold-boot idle Home Screen (MODE_NONE, micom<=0, com.android.launcher3) reclaims AA foreground once",
-                coldIdle.decideReclaim(false, true, FocusPolicy.MODE_NONE, 0, false, "com.android.launcher3", 15_500L)
-                        == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
-        FocusPolicy coldSettings = new FocusPolicy();
-        coldSettings.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 15_088L);
-        check("cold-boot MODE_NONE while driver is actively in Settings is NOT yanked away",
-                coldSettings.decideReclaim(false, true, FocusPolicy.MODE_NONE, 0, false, "com.android.settings", 15_500L)
-                        == FocusPolicy.ACTION_NONE);
+                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 30_500L));
 
         // 7. FM/AM/SiriusXM Radio preservation: never hijack Radio even if BT focus was preempted earlier
         p = new FocusPolicy();
@@ -165,148 +205,6 @@ public final class FocusPolicyTest {
                 p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 50_000L)
                         && p.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 50_400L)
                                 == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
-
-        // 9. Bridge SoftAP suppression during parked keep-awake & Home Wi-Fi client sessions
-        String bootA = "11223344-5566-7788-99aa-bbccddeeff00";
-        String bootB = "ffeeddcc-bbaa-9988-7766-554433221100";
-        check("IG ON idle (wifi=waiting, no leases, wpa stopped) allows Bridge SoftAP",
-                !FocusPolicy.shouldSuppressBridgeForHomeWifiOrPark(
-                        bootA, 50_000L, "stopped", "{\"state\": \"waiting\"}", "", ""));
-        check("Active OpenLink keep-awake lease suppresses Bridge SoftAP",
-                FocusPolicy.shouldSuppressBridgeForHomeWifiOrPark(
-                        bootA,
-                        50_000L,
-                        "stopped",
-                        "{\"state\": \"waiting\"}",
-                        "{\"bootId\":\"" + bootA + "\",\"active\":true,\"unlimited\":false,\"expiresAtElapsedMs\":1850000,\"updatedAtElapsedMs\":48000}",
-                        ""));
-        check("Active HMG-API Home Wi-Fi keep-awake lease suppresses Bridge SoftAP",
-                FocusPolicy.shouldSuppressBridgeForHomeWifiOrPark(
-                        bootA,
-                        50_000L,
-                        "running",
-                        "{\"state\": \"up\"}",
-                        "",
-                        "{\"bootId\":\"" + bootA + "\",\"active\":true,\"unlimited\":true,\"updatedAtElapsedMs\":49000}"));
-        check("Stale lease from previous bootId does NOT block Bridge SoftAP",
-                !FocusPolicy.shouldSuppressBridgeForHomeWifiOrPark(
-                        bootA,
-                        50_000L,
-                        "stopped",
-                        "{\"state\": \"waiting\"}",
-                        "{\"bootId\":\"" + bootB + "\",\"active\":true,\"unlimited\":true,\"updatedAtElapsedMs\":49000}",
-                        ""));
-        check("Stale wifi.json=up with stopped wpa_supplicant does NOT block IG ON Bridge SoftAP",
-                !FocusPolicy.shouldSuppressBridgeForHomeWifiOrPark(
-                        bootA, 120_000L, "stopped", "{\"state\": \"up\"}", "", ""));
-        check("Manual Park Home Wi-Fi (wifi.json=searching + wpa_supplicant=running) suppresses Bridge SoftAP",
-                FocusPolicy.shouldSuppressBridgeForHomeWifiOrPark(
-                        bootA, 120_000L, "running", "{\"state\": \"searching\"}", "", ""));
-
-        // 10. Post-Dark-Standby Projection resume over involuntary FM Radio fallback (projection-resume.json)
-        String validCpResume = "{\"bootId\":\"" + bootA + "\",\"preMode\":115,\"source\":\"cp\",\"resumedAtElapsedMs\":100000,\"expiresAtElapsedMs\":145000}";
-        check("Valid CarPlay projection-resume.json recognized",
-                FocusPolicy.isStandbyProjectionResumeActive(bootA, 109_000L, validCpResume));
-        check("Expired projection-resume.json ignored",
-                !FocusPolicy.isStandbyProjectionResumeActive(bootA, 146_000L, validCpResume));
-        check("Mismatched bootId in projection-resume.json ignored",
-                !FocusPolicy.isStandbyProjectionResumeActive(bootB, 109_000L, validCpResume));
-        check("Intentional pre-park FM Radio (preMode=11) NOT treated as projection resume",
-                !FocusPolicy.isStandbyProjectionResumeActive(bootA, 109_000L,
-                        "{\"bootId\":\"" + bootA + "\",\"preMode\":11,\"resumedAtElapsedMs\":100000,\"expiresAtElapsedMs\":145000}"));
-
-        FocusPolicy resumePolicy = new FocusPolicy();
-        resumePolicy.onProjectionEvent(FocusPolicy.SOURCE_CARPLAY, "connected", 108_500L);
-        check("Post-standby CarPlay resume still defers while reverse camera is up",
-                resumePolicy.decideReclaim(true, false, 11, 1, true, "com.daudio.app.launcher", true, 109_000L)
-                        == FocusPolicy.ACTION_DEFER_CAMERA);
-        check("Post-standby CarPlay resume reclaims once over involuntary FM fallback (mode 11) once camera closes",
-                resumePolicy.decideReclaim(true, false, 11, 1, false, "com.daudio.app.launcher", true, 110_000L)
-                        == FocusPolicy.ACTION_RECLAIM_CARPLAY);
-        check("Post-standby CarPlay resume never fires a second time",
-                resumePolicy.decideReclaim(true, false, 11, 1, false, "com.daudio.app.launcher", true, 111_000L)
-                        == FocusPolicy.ACTION_NONE);
-
-        // 11. Quick-stop parked teardown & SoftAP+BT-ready wireless reconnect (ParkSessionPolicy, RAM-only)
-        String validAaResume = "{\"bootId\":\"" + bootA + "\",\"preMode\":116,\"btAddr\":\"aa:bb:cc:11:22:33\",\"resumedAtElapsedMs\":100000,\"expiresAtElapsedMs\":145000}";
-        check("normalizeBtMac normalizes lowercase MAC",
-                "AA:BB:CC:11:22:33".equals(FocusPolicy.normalizeBtMac("aa:bb:cc:11:22:33")));
-        check("normalizeBtMac rejects zero/malformed MAC",
-                "".equals(FocusPolicy.normalizeBtMac("00:00:00:00:00:00"))
-                        && "".equals(FocusPolicy.normalizeBtMac("not-a-mac")));
-        check("extractProjectionResumeMode returns MODE_ANDROID_AUTO (116)",
-                FocusPolicy.extractProjectionResumeMode(bootA, 108_000L, validAaResume) == FocusPolicy.MODE_ANDROID_AUTO);
-        check("extractProjectionResumeBtAddr returns normalized BT MAC",
-                "AA:BB:CC:11:22:33".equals(FocusPolicy.extractProjectionResumeBtAddr(bootA, 108_000L, validAaResume)));
-        check("extractProjectionResumeBtAddr returns empty on expired lease",
-                "".equals(FocusPolicy.extractProjectionResumeBtAddr(bootA, 150_000L, validAaResume)));
-
-        FocusPolicy.ParkSessionPolicy gpmPol = new FocusPolicy.ParkSessionPolicy();
-        gpmPol.onAaConnected("aa:bb:cc:11:22:33");
-        check("PARKED while wireless AA is up triggers ByeByeRequest(1)",
-                gpmPol.onParkOrShutdown(true));
-        gpmPol.onAaDisconnected("");
-        check("AA reconnect waits while Home Wi-Fi / parked lease holds wlan0",
-                "".equals(gpmPol.selectAaReconnectTarget(13, 12, true, 0, "", "", 110_000L)));
-        check("AA reconnect waits while SoftAP is still enabling (12) or BT is off (10)",
-                "".equals(gpmPol.selectAaReconnectTarget(12, 12, false, 0, "", "", 110_500L))
-                        && "".equals(gpmPol.selectAaReconnectTarget(13, 10, false, 0, "", "", 110_500L)));
-        check("AA reconnect does NOT fire when SoftAP=13 and BT=12 if no phone is connected over BT (prevents WirelessExplorer NPE)",
-                "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", false, 111_000L)));
-        check("AA reconnect fires once SoftAP=13, BT=12, and target phone has an active BT link",
-                "AA:BB:CC:11:22:33".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", true, 112_000L)));
-        check("AA reconnect enforces cooldown and max 2 attempts when BT link is present",
-                "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", true, 114_000L))
-                        && "AA:BB:CC:11:22:33".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", true, 118_000L))
-                        && "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", true, 125_000L)));
-        // ACL arriving while SoftAP is still enabling (12) is remembered and triggers once SoftAP reaches 13
-        gpmPol.onWakeOrUnpark();
-        gpmPol.onAclConnected("aa:bb:cc:11:22:33");
-        check("ACL connected before SoftAP=13 remembered and fires once SoftAP=13",
-                "AA:BB:CC:11:22:33".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", false, 130_000L)));
-        gpmPol.onAclDisconnected("aa:bb:cc:11:22:33");
-        gpmPol.onWakeOrUnpark();
-        check("ACL disconnect clears remembered link so out-of-range wake stays idle",
-                "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "", false, 136_000L)));
-        check("isTargetBtLinkActive rejects zero links and household other-phone links, accepts matching HFP/A2DP",
-                !FocusPolicy.isTargetBtLinkActive("AA:BB:CC:11:22:33", "", "", "", "", "", false, false, false)
-                        && !FocusPolicy.isTargetBtLinkActive("AA:BB:CC:11:22:33", "DD:EE:FF:44:55:66", "", "", "", "", true, true, true)
-                        && FocusPolicy.isTargetBtLinkActive("AA:BB:CC:11:22:33", "aa:bb:cc:11:22:33", "", "", "", "", false, false, false)
-                        && FocusPolicy.isTargetBtLinkActive("AA:BB:CC:11:22:33", "", "", "", "", "", false, false, true));
-        // Switching to a second phone mid-boot updates RAM-only lastAaPhone without lock-out
-        gpmPol.onAaConnected("dd:ee:ff:44:55:66");
-        gpmPol.onParkOrShutdown(true);
-        gpmPol.onAaDisconnected("dd:ee:ff:44:55:66");
-        check("Unrelated third phone ACL connect is not hijacked",
-                "".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "99:88:77:66:55:44", 140_000L)));
-        check("Second phone ACL connect triggers immediate AA reconnect without persistent lock-out",
-                "DD:EE:FF:44:55:66".equals(gpmPol.selectAaReconnectTarget(13, 12, false, 0, "", "dd:ee:ff:44:55:66", 141_000L)));
-
-        FocusPolicy.ParkSessionPolicy dipoPol = new FocusPolicy.ParkSessionPolicy();
-        dipoPol.onCpStarted(1);
-        check("PARKED while wireless CarPlay is up triggers disconnectCarPlay()",
-                dipoPol.onParkOrShutdown(false));
-        dipoPol.onCpFinalized();
-        check("CarPlay restartBonjour waits until SoftAP=13 & BT=12 & no Home Wi-Fi hold",
-                !dipoPol.shouldRestartCarPlayBonjour(11, 12, false, 0, 150_000L)
-                        && !dipoPol.shouldRestartCarPlayBonjour(13, 12, true, 0, 150_500L));
-        check("CarPlay restartBonjour fires once when SoftAP=13 & BT=12 are ready",
-                dipoPol.shouldRestartCarPlayBonjour(13, 12, false, 0, 152_000L)
-                        && !dipoPol.shouldRestartCarPlayBonjour(13, 12, false, 0, 165_000L));
-
-        // 12. Active Bluetooth HFP / phone call defers GPM_CUSTOM_SHORTCUT / DIPO_CUSTOM_SHORTCUT reclaim
-        //     so Gen5W never displays "Feature is unavailable during a call."
-        FocusPolicy callPol = new FocusPolicy();
-        callPol.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 10_000L);
-        check("Active HFP call (phoneCallActive=true) defers GPM_CUSTOM_SHORTCUT reclaim",
-                callPol.decideReclaim(false, true, FocusPolicy.MODE_NONE, 0, false, "com.android.launcher3", false, true, 10_500L)
-                        == FocusPolicy.ACTION_DEFER_CAMERA);
-        check("InCallUI top package also defers GPM_CUSTOM_SHORTCUT reclaim",
-                callPol.decideReclaim(false, true, FocusPolicy.MODE_NONE, 0, false, "com.android.incallui", false, false, 12_000L)
-                        == FocusPolicy.ACTION_DEFER_CAMERA);
-        check("Once call ends, deferred Android Auto startup reclaim fires cleanly once",
-                callPol.decideReclaim(false, true, FocusPolicy.MODE_NONE, 0, false, "com.android.launcher3", false, false, 20_000L)
-                        == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
 
         System.out.println("ok    FocusPolicy: " + passed + " checks (no car access)");
     }

@@ -6,8 +6,14 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.media.AudioManager;
+import android.os.IBinder;
 import android.os.SystemClock;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 import hmgapi.hook.CarEvents;
@@ -22,9 +28,9 @@ import hmgapi.hook.Points;
  * and CarPlay ({@code HKMC_DiPO}).
  *
  * Design invariants:
- *  - Per-boot RAM-only phone tracking ({@link FocusPolicy.ParkSessionPolicy}):
- *    never writes persistent {@code Settings.Global} phone-choice lock-outs, so
- *    switching between household phones works freely.
+ *  - Per-boot RAM-only phone tracking ({@link ParkSessionPolicy}): never writes
+ *    persistent {@code Settings.Global} phone-choice lock-outs, so switching
+ *    between household phones works freely.
  *  - Never triggers SoftAP or wireless projection while HMG-API Home Wi-Fi or
  *    OpenLink Dark Standby holds {@code wlan0}.
  *  - Waits until BOTH Connectivity SoftAP ({@code WIFI_AP_STATE_ENABLED == 13})
@@ -34,6 +40,11 @@ import hmgapi.hook.Points;
 public final class ParkSession {
     private ParkSession() {}
 
+    public static final int WIFI_AP_STATE_ENABLED = 13;
+    public static final int BT_STATE_ON = 12;
+    public static final long LEASE_FRESHNESS_MS = 30_000L;
+    public static final long PROJECTION_RESUME_LEASE_MS = 45_000L;
+
     static final String ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED";
     static final String EXTRA_WIFI_AP_STATE = "wifi_state";
 
@@ -41,14 +52,17 @@ public final class ParkSession {
     private static final Object GPM_CHECK_TOKEN = new Object();
     private static final Object DIPO_CHECK_TOKEN = new Object();
 
-    private static final FocusPolicy.ParkSessionPolicy GPM_POLICY = new FocusPolicy.ParkSessionPolicy();
-    private static final FocusPolicy.ParkSessionPolicy DIPO_POLICY = new FocusPolicy.ParkSessionPolicy();
+    private static final ParkSessionPolicy GPM_POLICY = new ParkSessionPolicy();
+    private static final ParkSessionPolicy DIPO_POLICY = new ParkSessionPolicy();
 
     private static volatile Object sGalService;
     private static volatile boolean sGpmReceiverRegistered;
     private static volatile boolean sInSelfConnect;
     private static volatile Object sCpService;
     private static volatile boolean sDipoReceiverRegistered;
+    private static volatile Object sPpManager;
+    private static volatile Object sGpmManager;
+    private static volatile boolean sGpmManagerTried;
 
     public static void gpm(final ModContext mod, final LoadedApp app) {
         final ClassLoader cl = app.classLoader;
@@ -242,7 +256,7 @@ public final class ParkSession {
                             cancelGpmPending();
                         } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(act)) {
                             int st = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
-                            if (st == FocusPolicy.BT_STATE_ON) {
+                            if (st == BT_STATE_ON) {
                                 scheduleGpmCheck(mod, cl, c, 900L, null);
                             } else if (st == BluetoothAdapter.STATE_OFF || st == BluetoothAdapter.STATE_TURNING_OFF) {
                                 GPM_POLICY.onBtOff();
@@ -250,7 +264,7 @@ public final class ParkSession {
                             }
                         } else if (ACTION_WIFI_AP_STATE_CHANGED.equals(act)) {
                             int st = intent.getIntExtra(EXTRA_WIFI_AP_STATE, -1);
-                            if (st == FocusPolicy.WIFI_AP_STATE_ENABLED) {
+                            if (st == WIFI_AP_STATE_ENABLED) {
                                 scheduleGpmCheck(mod, cl, c, 900L, null);
                             }
                         }
@@ -278,11 +292,11 @@ public final class ParkSession {
                         if (!mod.enabled() || intent == null) return;
                         String act = intent.getAction();
                         if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(act)) {
-                            if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == FocusPolicy.BT_STATE_ON) {
+                            if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BT_STATE_ON) {
                                 scheduleDipoCheck(mod, cl, c, 600L);
                             }
                         } else if (ACTION_WIFI_AP_STATE_CHANGED.equals(act)) {
-                            if (intent.getIntExtra(EXTRA_WIFI_AP_STATE, -1) == FocusPolicy.WIFI_AP_STATE_ENABLED) {
+                            if (intent.getIntExtra(EXTRA_WIFI_AP_STATE, -1) == WIFI_AP_STATE_ENABLED) {
                                 scheduleDipoCheck(mod, cl, c, 600L);
                             }
                         }
@@ -334,16 +348,16 @@ public final class ParkSession {
         if (!connectedWirelessAddr(cl).isEmpty() || FocusGuard.isAndroidAutoConnected(ctx) || FocusGuard.isCarPlayConnected(ctx)) {
             return;
         }
-        if (FocusGuard.isPhoneCallActive(ctx)) {
+        if (isPhoneCallActive(ctx)) {
             scheduleGpmCheck(mod, cl, ctx, 4000L, aclAddrOrNull);
             return;
         }
         long now = SystemClock.elapsedRealtime();
-        boolean hold = FocusPolicy.isHomeWifiOrParkedLeaseActiveOnDevice(now, readSysProp("init.svc.wpa_supplicant", ""));
+        boolean hold = isHomeWifiOrParkedLeaseActiveOnDevice(now, readSysProp("init.svc.wpa_supplicant", ""));
         int apState = readWifiApState(ctx);
         int btState = readBtState();
-        int resumeMode = FocusPolicy.extractProjectionResumeModeOnDevice(now);
-        String resumeAddr = FocusPolicy.extractProjectionResumeBtAddrOnDevice(now);
+        int resumeMode = extractProjectionResumeModeOnDevice(now);
+        String resumeAddr = extractProjectionResumeBtAddrOnDevice(now);
 
         String candidate = GPM_POLICY.lastAaPhone();
         if (candidate.isEmpty() && resumeMode == FocusPolicy.MODE_ANDROID_AUTO) {
@@ -369,15 +383,15 @@ public final class ParkSession {
                         || FocusGuard.isCarPlayConnected(ctx)) {
                     return;
                 }
-                if (FocusGuard.isPhoneCallActive(ctx)) {
+                if (isPhoneCallActive(ctx)) {
                     scheduleGpmCheck(mod, cl, ctx, 4000L, target);
                     return;
                 }
                 long t = SystemClock.elapsedRealtime();
-                if (FocusPolicy.isHomeWifiOrParkedLeaseActiveOnDevice(t, readSysProp("init.svc.wpa_supplicant", ""))) {
+                if (isHomeWifiOrParkedLeaseActiveOnDevice(t, readSysProp("init.svc.wpa_supplicant", ""))) {
                     return;
                 }
-                if (readWifiApState(ctx) != FocusPolicy.WIFI_AP_STATE_ENABLED || readBtState() != FocusPolicy.BT_STATE_ON) {
+                if (readWifiApState(ctx) != WIFI_AP_STATE_ENABLED || readBtState() != BT_STATE_ON) {
                     return;
                 }
                 if (!isTargetBtDeviceConnected(target)) {
@@ -421,10 +435,10 @@ public final class ParkSession {
                     return;
                 }
                 long now = SystemClock.elapsedRealtime();
-                boolean hold = FocusPolicy.isHomeWifiOrParkedLeaseActiveOnDevice(now, readSysProp("init.svc.wpa_supplicant", ""));
+                boolean hold = isHomeWifiOrParkedLeaseActiveOnDevice(now, readSysProp("init.svc.wpa_supplicant", ""));
                 int apState = readWifiApState(ctx);
                 int btState = readBtState();
-                int resumeMode = FocusPolicy.extractProjectionResumeModeOnDevice(now);
+                int resumeMode = extractProjectionResumeModeOnDevice(now);
                 if (!DIPO_POLICY.shouldRestartCarPlayBonjour(apState, btState, hold, resumeMode, now)) {
                     return;
                 }
@@ -451,7 +465,7 @@ public final class ParkSession {
             Object we = Points.get(cl, "gpm.receiver_service.wireless_explorer", svc);
             if (we == null) return "";
             Object dev = Points.call(cl, "gpm.wireless_explorer.connected_device", we);
-            return dev instanceof String ? FocusPolicy.normalizeBtMac((String) dev) : "";
+            return dev instanceof String ? normalizeBtMac((String) dev) : "";
         } catch (Throwable ignored) {
             return "";
         }
@@ -465,7 +479,7 @@ public final class ParkSession {
             Object st = wifi.getClass().getMethod("getWifiApState").invoke(wifi);
             if (st instanceof Integer) return ((Integer) st).intValue();
             boolean on = Boolean.TRUE.equals(wifi.getClass().getMethod("isWifiApEnabled").invoke(wifi));
-            return on ? FocusPolicy.WIFI_AP_STATE_ENABLED : -1;
+            return on ? WIFI_AP_STATE_ENABLED : -1;
         } catch (Throwable ignored) {
             return -1;
         }
@@ -475,9 +489,79 @@ public final class ParkSession {
         try {
             BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
             if (bt == null) return -1;
-            return bt.isEnabled() ? FocusPolicy.BT_STATE_ON : bt.getState();
+            return bt.isEnabled() ? BT_STATE_ON : bt.getState();
         } catch (Throwable ignored) {
             return -1;
+        }
+    }
+
+    private static boolean isPhoneCallActive(Context c) {
+        Object pp = getPpManager();
+        if (pp != null) {
+            if (invokePpBoolean(pp, "isBtCalling") || invokePpBoolean(pp, "isBtIncomingCall")) {
+                return true;
+            }
+        }
+        if (c != null) {
+            try {
+                AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    int m = am.getMode();
+                    if (m == AudioManager.MODE_IN_CALL
+                            || m == AudioManager.MODE_RINGTONE
+                            || m == AudioManager.MODE_IN_COMMUNICATION) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (Points.has("framework.gpm_manager.new") && Points.has("framework.gpm_manager.is_call")) {
+                try {
+                    Object gpm = sGpmManager;
+                    if (gpm == null && !sGpmManagerTried) {
+                        sGpmManagerTried = true;
+                        Context app = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+                        gpm = sGpmManager = Points.newInstance(null, "framework.gpm_manager.new", app);
+                    }
+                    if (gpm != null && Boolean.TRUE.equals(Points.call(null, "framework.gpm_manager.is_call", gpm))) {
+                        return true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return false;
+    }
+
+    private static Object getPpManager() {
+        Object pp = sPpManager;
+        if (pp != null) return pp;
+        try {
+            if (!Points.has("framework.service_manager.get_service")) return null;
+            IBinder b = (IBinder) Points.call(null, "framework.service_manager.get_service", null, "phoneprojection");
+            if (b == null) return null;
+            Class<?> stub = Class.forName("android.phoneprojection.IPPManager$Stub");
+            pp = stub.getMethod("asInterface", IBinder.class).invoke(null, b);
+            sPpManager = pp;
+            return pp;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String invokePpString(Object pp, String method) {
+        try {
+            Object r = pp.getClass().getMethod(method).invoke(pp);
+            return r instanceof String ? (String) r : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean invokePpBoolean(Object pp, String method) {
+        try {
+            Object r = pp.getClass().getMethod(method).invoke(pp);
+            return Boolean.TRUE.equals(r);
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -493,16 +577,16 @@ public final class ParkSession {
         String play = "";
         boolean withMe = false;
         boolean withOther = false;
-        Object pp = FocusGuard.getPpManager();
+        Object pp = getPpManager();
         if (pp != null) {
-            hfp = FocusGuard.invokePpString(pp, "getBtHfpConnectDevice");
-            a2dp1 = FocusGuard.invokePpString(pp, "getBtA2dp1ConnectDevice");
-            a2dp2 = FocusGuard.invokePpString(pp, "getBtA2dp2ConnectDevice");
-            conn = FocusGuard.invokePpString(pp, "getConnectedDeviceBtAddress");
-            play = FocusGuard.invokePpString(pp, "getPlayingBtAudioDevice");
-            withMe = FocusGuard.invokePpBoolean(pp, "isBtConnectwithMe");
-            withOther = FocusGuard.invokePpBoolean(pp, "isBtConnectwithOther")
-                    || FocusGuard.invokePpBoolean(pp, "isBtConnectWithOther");
+            hfp = invokePpString(pp, "getBtHfpConnectDevice");
+            a2dp1 = invokePpString(pp, "getBtA2dp1ConnectDevice");
+            a2dp2 = invokePpString(pp, "getBtA2dp2ConnectDevice");
+            conn = invokePpString(pp, "getConnectedDeviceBtAddress");
+            play = invokePpString(pp, "getPlayingBtAudioDevice");
+            withMe = invokePpBoolean(pp, "isBtConnectwithMe");
+            withOther = invokePpBoolean(pp, "isBtConnectwithOther")
+                    || invokePpBoolean(pp, "isBtConnectWithOther");
         }
         boolean profileConnected = false;
         try {
@@ -512,7 +596,7 @@ public final class ParkSession {
                         || bt.getProfileConnectionState(2) == BluetoothAdapter.STATE_CONNECTED;
             }
         } catch (Throwable ignored) {}
-        return FocusPolicy.isTargetBtLinkActive(
+        return isTargetBtLinkActive(
                 normalizedMac, hfp, a2dp1, a2dp2, conn, play, withMe, withOther, profileConnected);
     }
 
@@ -523,7 +607,7 @@ public final class ParkSession {
             Set<BluetoothDevice> bonded = bt.getBondedDevices();
             if (bonded == null || bonded.isEmpty()) return true;
             for (BluetoothDevice d : bonded) {
-                if (d != null && normalizedMac.equals(FocusPolicy.normalizeBtMac(d.getAddress()))) {
+                if (d != null && normalizedMac.equals(normalizeBtMac(d.getAddress()))) {
                     return true;
                 }
             }
@@ -540,6 +624,384 @@ public final class ParkSession {
                     .invoke(null, key, fallback);
         } catch (Throwable ignored) {
             return fallback;
+        }
+    }
+
+    // ---- Pure-Java parked teardown, Home Wi-Fi wlan0 ownership & reconnect helpers ----
+
+    public static String normalizeBtMac(String addr) {
+        if (addr == null) return "";
+        String s = addr.trim().toUpperCase(Locale.US);
+        if (s.length() != 17 || "00:00:00:00:00:00".equals(s)) return "";
+        for (int i = 0; i < 17; i++) {
+            char c = s.charAt(i);
+            if (i % 3 == 2) {
+                if (c != ':') return "";
+            } else {
+                boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+                if (!hex) return "";
+            }
+        }
+        return s;
+    }
+
+    public static boolean isHomeWifiOrParkedLeaseActiveOnDevice(long nowElapsedMs, String wpaSupplicantProp) {
+        String curBoot = readSmallUtf8(new File("/proc/sys/kernel/random/boot_id")).trim();
+        String wifiJson = readSmallUtf8(new File("/data/hmgapi/public/wifi.json"));
+        String openlinkLease = readSmallUtf8(new File("/data/hmgapi/public/openlink-keepawake.json"));
+        String hmgLease = readSmallUtf8(new File("/data/hmgapi/public/keepawake.json"));
+        return shouldSuppressBridgeForHomeWifiOrPark(
+                curBoot, nowElapsedMs, wpaSupplicantProp, wifiJson, openlinkLease, hmgLease);
+    }
+
+    public static boolean shouldSuppressBridgeForHomeWifiOrPark(
+            String curBootId,
+            long nowElapsedMs,
+            String wpaSupplicantProp,
+            String wifiJson,
+            String openlinkLeaseJson,
+            String hmgLeaseJson) {
+        if (isActiveFreshLeaseJson(openlinkLeaseJson, curBootId, nowElapsedMs)) {
+            return true;
+        }
+        if (isActiveFreshLeaseJson(hmgLeaseJson, curBootId, nowElapsedMs)) {
+            return true;
+        }
+        String st = extractJsonString(wifiJson, "state");
+        if ("up".equalsIgnoreCase(st)
+                || "searching".equalsIgnoreCase(st)
+                || "nolease".equalsIgnoreCase(st)) {
+            String wpa = wpaSupplicantProp == null ? "" : wpaSupplicantProp.trim();
+            if ("running".equalsIgnoreCase(wpa)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static int extractProjectionResumeModeOnDevice(long nowElapsedMs) {
+        String curBoot = readSmallUtf8(new File("/proc/sys/kernel/random/boot_id")).trim();
+        String resumeJson = readSmallUtf8(new File("/data/hmgapi/public/projection-resume.json"));
+        if (!isStandbyProjectionResumeActive(curBoot, nowElapsedMs, resumeJson)) {
+            return FocusPolicy.MODE_NONE;
+        }
+        long preMode = extractJsonLong(resumeJson, "preMode", -1L);
+        if (preMode == FocusPolicy.MODE_CARPLAY || preMode == FocusPolicy.MODE_ANDROID_AUTO) {
+            return (int) preMode;
+        }
+        return FocusPolicy.MODE_NONE;
+    }
+
+    public static String extractProjectionResumeBtAddrOnDevice(long nowElapsedMs) {
+        String curBoot = readSmallUtf8(new File("/proc/sys/kernel/random/boot_id")).trim();
+        String resumeJson = readSmallUtf8(new File("/data/hmgapi/public/projection-resume.json"));
+        if (!isStandbyProjectionResumeActive(curBoot, nowElapsedMs, resumeJson)) {
+            return "";
+        }
+        return normalizeBtMac(extractJsonString(resumeJson, "btAddr"));
+    }
+
+    public static boolean isStandbyProjectionResumeActive(
+            String curBootId,
+            long nowElapsedMs,
+            String resumeJson) {
+        if (resumeJson == null || resumeJson.isEmpty()) return false;
+        long preMode = extractJsonLong(resumeJson, "preMode", -1L);
+        if (preMode != FocusPolicy.MODE_CARPLAY && preMode != FocusPolicy.MODE_ANDROID_AUTO) {
+            return false;
+        }
+        String boot = extractJsonString(resumeJson, "bootId");
+        String cur = curBootId == null ? "" : curBootId.trim();
+        if (!cur.isEmpty() && !boot.isEmpty() && !cur.equals(boot)) {
+            return false;
+        }
+        long exp = extractJsonLong(resumeJson, "expiresAtElapsedMs", -1L);
+        if (exp > 0L && nowElapsedMs >= exp) {
+            return false;
+        }
+        long resumedAt = extractJsonLong(resumeJson, "resumedAtElapsedMs", -1L);
+        if (resumedAt > 0L && nowElapsedMs > 0L && Math.abs(nowElapsedMs - resumedAt) > PROJECTION_RESUME_LEASE_MS) {
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean isTargetBtLinkActive(
+            String targetBtAddr,
+            String hfpAddr,
+            String a2dp1Addr,
+            String a2dp2Addr,
+            String connectedAddr,
+            String playingAddr,
+            boolean btConnectWithMe,
+            boolean btConnectWithOther,
+            boolean profileConnected) {
+        String target = normalizeBtMac(targetBtAddr);
+        if (target.isEmpty()) return false;
+        String[] addrs = { hfpAddr, a2dp1Addr, a2dp2Addr, connectedAddr, playingAddr };
+        boolean sawOtherMac = false;
+        for (int i = 0; i < addrs.length; i++) {
+            String m = normalizeBtMac(addrs[i]);
+            if (m.isEmpty()) continue;
+            if (target.equals(m)) return true;
+            sawOtherMac = true;
+        }
+        if (sawOtherMac) return false;
+        return (btConnectWithMe || profileConnected) && !btConnectWithOther;
+    }
+
+    public static final class ParkSessionPolicy {
+        public static final long BONJOUR_COOLDOWN_MS = 8_000L;
+        public static final long AA_CONNECT_COOLDOWN_MS = 4_500L;
+        public static final int MAX_AA_RETRIES = 2;
+
+        private String lastAaPhone = "";
+        private boolean aaUp;
+        private boolean cpUp;
+        private boolean hadWirelessCpThisBoot;
+        private boolean parkedCycle;
+        private boolean needsBonjourRestart;
+        private long lastBonjourRestartAtMs;
+        private long lastAaConnectAtMs;
+        private int aaRetryCount;
+        private final Set<String> aclConnectedPeers = new HashSet<String>();
+
+        public synchronized void noteAaPhone(String addr) {
+            String m = normalizeBtMac(addr);
+            if (!m.isEmpty()) {
+                lastAaPhone = m;
+            }
+        }
+
+        public synchronized String lastAaPhone() {
+            return lastAaPhone;
+        }
+
+        public synchronized void onAclConnected(String addr) {
+            String m = normalizeBtMac(addr);
+            if (!m.isEmpty()) {
+                aclConnectedPeers.add(m);
+            }
+        }
+
+        public synchronized void onAclDisconnected(String addr) {
+            String m = normalizeBtMac(addr);
+            if (!m.isEmpty()) {
+                aclConnectedPeers.remove(m);
+            }
+        }
+
+        public synchronized void onBtOff() {
+            aclConnectedPeers.clear();
+        }
+
+        public synchronized boolean isAclConnected(String addr) {
+            String m = normalizeBtMac(addr);
+            return !m.isEmpty() && aclConnectedPeers.contains(m);
+        }
+
+        public synchronized void onAaConnected(String wirelessExplorerAddr) {
+            noteAaPhone(wirelessExplorerAddr);
+            aaUp = true;
+            parkedCycle = false;
+            aaRetryCount = 0;
+        }
+
+        public synchronized void onAaDisconnected(String wirelessExplorerAddr) {
+            noteAaPhone(wirelessExplorerAddr);
+            aaUp = false;
+        }
+
+        public synchronized void onCpStarted(int transport) {
+            cpUp = true;
+            parkedCycle = false;
+            needsBonjourRestart = false;
+            if (transport == 1) {
+                hadWirelessCpThisBoot = true;
+            }
+        }
+
+        public synchronized void onCpFinalized() {
+            cpUp = false;
+        }
+
+        public synchronized boolean onParkOrShutdown(boolean isGpm) {
+            parkedCycle = true;
+            aaRetryCount = 0;
+            if (isGpm) {
+                return aaUp;
+            }
+            if (cpUp) {
+                needsBonjourRestart = true;
+                return true;
+            }
+            return false;
+        }
+
+        public synchronized void onWakeOrUnpark() {
+            parkedCycle = true;
+            aaRetryCount = 0;
+        }
+
+        public synchronized boolean shouldRestartCarPlayBonjour(
+                int apState,
+                int btState,
+                boolean homeOrParkedHold,
+                int resumeMode,
+                long nowMs) {
+            if (cpUp || aaUp || homeOrParkedHold) return false;
+            if (apState != WIFI_AP_STATE_ENABLED || btState != BT_STATE_ON) return false;
+            boolean needed = needsBonjourRestart
+                    || (parkedCycle && hadWirelessCpThisBoot)
+                    || resumeMode == FocusPolicy.MODE_CARPLAY;
+            if (!needed) return false;
+            if (lastBonjourRestartAtMs > 0L && nowMs - lastBonjourRestartAtMs < BONJOUR_COOLDOWN_MS) {
+                return false;
+            }
+            needsBonjourRestart = false;
+            parkedCycle = false;
+            lastBonjourRestartAtMs = Math.max(1L, nowMs);
+            return true;
+        }
+
+        public synchronized String selectAaReconnectTarget(
+                int apState,
+                int btState,
+                boolean homeOrParkedHold,
+                int resumeMode,
+                String resumeBtAddr,
+                String aclConnectedAddr,
+                boolean targetBtConnected,
+                long nowMs) {
+            if (aaUp || cpUp || homeOrParkedHold) return "";
+            if (apState != WIFI_AP_STATE_ENABLED || btState != BT_STATE_ON) return "";
+
+            String candidate = "";
+            if (!lastAaPhone.isEmpty()) {
+                candidate = lastAaPhone;
+            } else if (resumeMode == FocusPolicy.MODE_ANDROID_AUTO) {
+                candidate = normalizeBtMac(resumeBtAddr);
+            }
+            if (candidate.isEmpty()) return "";
+
+            if (aclConnectedAddr != null && !aclConnectedAddr.isEmpty()) {
+                String acl = normalizeBtMac(aclConnectedAddr);
+                if (acl.isEmpty() || !acl.equals(candidate)) {
+                    return "";
+                }
+                aclConnectedPeers.add(acl);
+                if (lastAaConnectAtMs > 0L && nowMs - lastAaConnectAtMs < AA_CONNECT_COOLDOWN_MS) {
+                    return "";
+                }
+                lastAaConnectAtMs = Math.max(1L, nowMs);
+                parkedCycle = false;
+                aaRetryCount = 0;
+                return candidate;
+            }
+
+            if (!targetBtConnected && !aclConnectedPeers.contains(candidate)) {
+                return "";
+            }
+            if (!parkedCycle && resumeMode != FocusPolicy.MODE_ANDROID_AUTO) {
+                return "";
+            }
+            if (aaRetryCount >= MAX_AA_RETRIES) {
+                parkedCycle = false;
+                return "";
+            }
+            if (lastAaConnectAtMs > 0L && nowMs - lastAaConnectAtMs < AA_CONNECT_COOLDOWN_MS) {
+                return "";
+            }
+            aaRetryCount++;
+            if (aaRetryCount >= MAX_AA_RETRIES) {
+                parkedCycle = false;
+            }
+            lastAaConnectAtMs = Math.max(1L, nowMs);
+            return candidate;
+        }
+    }
+
+    private static boolean isActiveFreshLeaseJson(String json, String curBootId, long nowElapsedMs) {
+        if (json == null || json.isEmpty()) return false;
+        if (!extractJsonBoolean(json, "active")) return false;
+        if (extractJsonBoolean(json, "cutBy12vFloor")) return false;
+        String boot = extractJsonString(json, "bootId");
+        String cur = curBootId == null ? "" : curBootId.trim();
+        if (!cur.isEmpty() && !boot.isEmpty() && !cur.equals(boot)) {
+            return false;
+        }
+        long upd = extractJsonLong(json, "updatedAtElapsedMs", -1L);
+        if (upd > 0L && nowElapsedMs > 0L && Math.abs(nowElapsedMs - upd) > LEASE_FRESHNESS_MS) {
+            return false;
+        }
+        if (!extractJsonBoolean(json, "unlimited")) {
+            long exp = extractJsonLong(json, "expiresAtElapsedMs", -1L);
+            if (exp > 0L && nowElapsedMs >= exp) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String extractJsonString(String json, String key) {
+        if (json == null || json.isEmpty()) return "";
+        int k = json.indexOf("\"" + key + "\"");
+        if (k < 0) return "";
+        int colon = json.indexOf(':', k + key.length() + 2);
+        if (colon < 0) return "";
+        int q1 = json.indexOf('"', colon + 1);
+        if (q1 < 0) return "";
+        int q2 = json.indexOf('"', q1 + 1);
+        if (q2 < 0) return "";
+        return json.substring(q1 + 1, q2).trim();
+    }
+
+    private static boolean extractJsonBoolean(String json, String key) {
+        if (json == null || json.isEmpty()) return false;
+        int k = json.indexOf("\"" + key + "\"");
+        if (k < 0) return false;
+        int colon = json.indexOf(':', k + key.length() + 2);
+        if (colon < 0) return false;
+        int i = colon + 1;
+        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
+        return json.regionMatches(true, i, "true", 0, 4);
+    }
+
+    private static long extractJsonLong(String json, String key, long fallback) {
+        if (json == null || json.isEmpty()) return fallback;
+        int k = json.indexOf("\"" + key + "\"");
+        if (k < 0) return fallback;
+        int colon = json.indexOf(':', k + key.length() + 2);
+        if (colon < 0) return fallback;
+        int i = colon + 1;
+        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
+        int start = i;
+        if (i < json.length() && json.charAt(i) == '-') i++;
+        while (i < json.length() && Character.isDigit(json.charAt(i))) i++;
+        if (i == start || (i == start + 1 && json.charAt(start) == '-')) return fallback;
+        try {
+            return Long.parseLong(json.substring(start, i));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static String readSmallUtf8(File f) {
+        if (f == null || !f.isFile()) return "";
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(f);
+            byte[] buf = new byte[1024];
+            int n = in.read(buf);
+            return n > 0 ? new String(buf, 0, n, "UTF-8") : "";
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {}
+            }
         }
     }
 }

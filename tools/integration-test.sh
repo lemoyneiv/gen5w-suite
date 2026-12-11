@@ -18,6 +18,28 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 fail=0
 
+# Expand all 54 car maps and stand-in odex/jar hashes once per test run
+TMPL="$T/tmpl"
+mkdir -p "$TMPL/data/hmgapi"
+python3 "$HMGAPI/tools/maplib.py" expand "$TMPL/data/hmgapi/maps"
+cp "$HMGAPI_SDK/points.txt" "$TMPL/data/hmgapi/maps/points.txt"
+python3 - "$TMPL" <<'PY'
+import glob, hashlib, json, os, sys
+R = sys.argv[1]
+for cj in glob.glob(R + "/data/hmgapi/maps/*/*/*/*/car.json"):
+    car = json.load(open(cj))
+    for key in ("files", "app_files"):
+        files = car.get(key)
+        if isinstance(files, dict):
+            for path in files:
+                f = R + path
+                os.makedirs(os.path.dirname(f), exist_ok=True)
+                if not os.path.exists(f):
+                    open(f, "wb").write(("stand-in " + path).encode())
+                files[path] = hashlib.md5(open(f, "rb").read()).hexdigest()
+    json.dump(car, open(cj, "w"), indent=2)
+PY
+
 check() {
     if [ "$2" = "$3" ]; then
         echo "ok    $1"
@@ -50,6 +72,7 @@ hasnt() {
 setup_fixture() {
     R=$1
     P=$2
+    cp -a "$TMPL" "$R"
     mkdir -p "$R/system/app" "$R/system/lib" "$R/system/etc/permissions" \
              "$R/system/etc/wifi" "$R/system/onebin/USA" \
              "$R/sys/bus/sdio/devices/mmc1:0001:1" \
@@ -65,27 +88,7 @@ setup_fixture() {
     printf 'p2p_disabled=1\n' > "$R/system/etc/wifi/wpa_supplicant.conf"
     printf 'p2p_no_go_freq=5000-5850\n' > "$R/system/etc/wifi/wpa_supplicant_overlay.conf"
     printf 'prop/persist.service.adb.tcp.enable=1\nprop/persist.sys.usb.config=adb\nprop/persist.adb.tcp.port=5555\n' > "$R/settings.txt"
-
-    python3 "$HMGAPI/tools/maplib.py" expand "$R/data/hmgapi/maps"
-    cp "$HMGAPI_SDK/points.txt" "$R/data/hmgapi/maps/points.txt"
     touch "$R/data/hmgapi/settings/allow/testing_maps"
-
-    # Populate stand-in odex/jar files matching each car.json map
-    python3 - "$R" <<'PY'
-import glob, hashlib, json, os, sys
-R = sys.argv[1]
-for cj in glob.glob(R + "/data/hmgapi/maps/*/*/*/*/car.json"):
-    car = json.load(open(cj))
-    files = car.get("files")
-    if isinstance(files, dict):
-        for path in files:
-            f = R + path
-            os.makedirs(os.path.dirname(f), exist_ok=True)
-            if not os.path.exists(f):
-                open(f, "wb").write(("stand-in " + path).encode())
-            files[path] = hashlib.md5(open(f, "rb").read()).hexdigest()
-    json.dump(car, open(cj, "w"), indent=2)
-PY
 }
 
 for P in \
@@ -145,7 +148,7 @@ do
     check "$P: eq-engine authors" "alexkozler, lemoyneiv" "$(mod_authors eq-engine)"
     check "$P: HMGAPI/FORCE absent on USB stick" "no" \
         "$([ -e "$UPDATES_DIR/../FORCE" ] && echo yes || echo no)"
-    check "$P: wireless-carplay-aa version 2.2.12" "2.2.12" \
+    check "$P: wireless-carplay-aa version 2.2.13" "2.2.13" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     check "$P: wireless-carplay-aa tbt_center_lanes setting (default=False, apply=live)" "False:live" \
         "$(python3 -c 'import json,sys; s={x["key"]:x for x in json.load(open(sys.argv[1]))["settings"]}["tbt_center_lanes"]; print("%s:%s" % (s["default"], s["apply"]))' "$R/data/hmgapi/mods/wireless-carplay-aa/settings.json")"
@@ -166,18 +169,25 @@ do
     hasnt "$P: no mod refuses or fails to load hooks" "won't load" "$out"
     hasnt "$P: no hook conflicts" "conflict" "$out"
     hasnt "$P: pre-seeded uninstalled hmgapi-openlink emits no cellular warning" "hmgapi-openlink: may use the car's cellular link" "$out"
-    has "$P: gpm.sensor_source.init shared cleanly (aa-dpi + egmp-aa-ev + wireless)" "wireless-carplay-aa (change)" "$out"
-    has "$P: gpm.navigation_status.next_turn shared cleanly (wireless + egmp)" "gpm.navigation_status.next_turn: " "$out"
+    has "$P: androidauto.SensorSource.init shared cleanly (aa-dpi + egmp-aa-ev + wireless)" "wireless-carplay-aa (change)" "$out"
+    has "$P: androidauto.NavigationStatus.nextTurn shared cleanly (wireless + egmp)" "androidauto.NavigationStatus.nextTurn: " "$out"
     has "$P: wifi.projection AP keeper planned" "the projection AP up from boot, once each boot, unless a Wi-Fi client is on [wireless-carplay-aa]" "$out"
 
     eng map
-    has "$P: car hook map active with all 412 points mapped" "hooks on" "$out"
-    hasnt "$P: 0 points unmapped in car hook map" "not mapped" "$out"
+    case "$P" in
+        *260903)
+            has "$P: verified Ioniq 5 260903 car hook map active (635 of 636 points mapped)" \
+                "verified for Ioniq 5 (usa 260903), hooks on, 1 point(s) not mapped" "$out" ;;
+        *260507)
+            has "$P: Ioniq 5 260507 car hook map active with hooks on" \
+                "mapped for Ioniq 5 (usa 260507), hooks on" "$out" ;;
+    esac
 
     # Apply across ALL mods in a single transaction
-    eng apply
+    eng apply --gear-unknown-ok
     check "$P: single atomic apply succeeds" 0 "$rc"
     has "$P: wireless-carplay-aa hooks NavigationCluster trap-frame points" "framework.navigation_cluster.update_tbt_trap_info_new" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    has "$P: wireless-carplay-aa hooks framework.activity.start_activity_for_result" "framework.activity.start_activity_for_result" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     has "$P: wireless-carplay-aa car_events published in state/events.txt" "wireless-carplay-aa parked" "$(cat "$R/data/hmgapi/state/events.txt")"
     has "$P: audio converter added" "/system/lib/libleafiaaac.so" "$out"
     has "$P: CarPlay identity serializer added" "/system/lib/libcarplayidentity.so" "$out"

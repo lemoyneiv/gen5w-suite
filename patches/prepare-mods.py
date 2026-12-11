@@ -226,7 +226,7 @@ DIPO_PICTURE_BLOCK = """    static Handler pictureHandler;
 
 
 def patch_wireless(repo: Path) -> None:
-    print("== Preparing wireless-carplay-aa 2.2.12 (on lemoyneiv/hmgapi-wireless-cp-aa)")
+    print("== Preparing wireless-carplay-aa 2.2.13 (on lemoyneiv/hmgapi-wireless-cp-aa)")
 
     # Verify Watchdog was never introduced anywhere
     assert not (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Watchdog.java").exists()
@@ -248,7 +248,7 @@ def patch_wireless(repo: Path) -> None:
     # Update mod.json (preserve system matrix, wifi.projection, trap-frame & AA compass hooks, CarPlay identity, and conflicts)
     mod_path = repo / "wireless-carplay-aa/mod.json"
     mod = json.loads(mod_path.read_text(encoding="utf-8"))
-    mod["version"] = "2.2.12"
+    mod["version"] = "2.2.13"
     mod["hmgapi"] = ">=1.1.1"
     assert mod.get("wifi") == {"projection": True}, f"Expected wifi.projection in mod.json, got {mod.get('wifi')}"
     assert "libiap2session.so" in mod["hooks"]["native"], "Expected CarPlay identity recipe in mod.json"
@@ -269,6 +269,7 @@ def patch_wireless(repo: Path) -> None:
     assert pts.get("framework.navigation_cluster.update_tbt_trap_info") == "change"
     assert pts.get("framework.navigation_cluster.update_tbt_trap_info_new") == "change"
     assert pts.get("gpm.sensor_source.init") == "change"
+    pts["framework.activity.start_activity_for_result"] = "replace"
     pts["dipo.carplay.decode_failure"] = "observe"
     pts["dipo.carplay.screen_timeout"] = "observe"
     pts["gpm.receiver_service.disconnected"] = "observe"
@@ -501,8 +502,8 @@ def patch_wireless(repo: Path) -> None:
     replace_exact(
         bridge_java,
         "import hmgapi.hook.Points;\n",
-        "import hmgapi.hook.Points;\nimport hmgapi.mods.wireless.FocusGuard;\nimport hmgapi.mods.wireless.FocusPolicy;\n",
-        "Bridge FocusGuard+FocusPolicy import",
+        "import hmgapi.hook.Points;\nimport hmgapi.mods.wireless.FocusGuard;\nimport hmgapi.mods.wireless.ParkSession;\n",
+        "Bridge FocusGuard+ParkSession import",
     )
     replace_exact(
         bridge_java,
@@ -511,7 +512,7 @@ def patch_wireless(repo: Path) -> None:
     }""",
         """    static boolean enabled() {
         if ("0".equals(prop("persist.ev6.cpwl.enable", "1"))) return false;
-        return !FocusPolicy.isHomeWifiOrParkedLeaseActiveOnDevice(
+        return !ParkSession.isHomeWifiOrParkedLeaseActiveOnDevice(
                 android.os.SystemClock.elapsedRealtime(),
                 prop("init.svc.wpa_supplicant", ""));
     }""",
@@ -694,6 +695,10 @@ public final class ParkSession {
     public static void dipo(ModContext mod, LoadedApp app) {
         dipoCalls++;
     }
+
+    public static boolean isHomeWifiOrParkedLeaseActiveOnDevice(long nowElapsedMs, String wpaSupplicantProp) {
+        return false;
+    }
 }
 """,
             encoding="utf-8",
@@ -734,47 +739,111 @@ public final class ParkSession {
 def _adapt_engine_test_for_standalone_wireless(test_path: Path) -> None:
     s = test_path.read_text(encoding="utf-8")
     s = s.replace(
+        'javac --release 8 -Xlint:-options -nowarn -d "$CP" "$HMGAPI"/core/runtime/java/hmgapi/engine/*.java',
+        '(cd "$HMGAPI" && sh tools/engine-classes.sh "$CP")',
+    )
+    s = s.replace(
         'trap \'rm -rf "$CP" "$T"\' EXIT',
         'trap \'rm -rf "$CP" "$T"\' EXIT\n'
-        'python3 "$HMGAPI/tools/maplib.py" expand "$T/expanded-maps"',
+        'python3 "$HMGAPI/tools/maplib.py" expand "$T/expanded-maps"\n'
+        'python3 -c \'import glob,json,sys; [print(p["id"]) for f in sorted(glob.glob(sys.argv[1]+"/core/hookpoints/*.json")) for p in json.load(open(f))["points"]]\' "$HMGAPI" > "$T/expanded-maps/points.txt"\n'
+        'BASE="$T/unit-base"\n'
+        'mkdir -p "$BASE/system/lib" "$BASE/system/app" "$BASE/system/onebin/USA" "$BASE/system/etc/permissions" "$BASE/sys/bus/sdio/devices/mmc1:0001:1" "$BASE/data/hmgapi/mods" "$BASE/data/hmgapi/settings/allow"\n'
+        'echo "-/system/etc/permissions/com.hkmc.software.wifihotspot.xml" > "$BASE/system/onebin/USA/featurexml.cfg"\n'
+        'cp -r "$T/expanded-maps" "$BASE/data/hmgapi/maps"\n'
+        'cp -r "$MOD" "$BASE/data/hmgapi/mods/aa-dpi"\n'
+        'cp -r "${WIRELESS_MOD:-$HMGAPI/mods/wireless-carplay-aa}" "$BASE/data/hmgapi/mods/wireless-carplay-aa"\n'
+        'touch "$BASE/data/hmgapi/settings/allow/testing_maps"\n'
+        'python3 - "$BASE" <<\'PY\'\n'
+        'import glob, hashlib, json, os, sys\n'
+        'R = sys.argv[1]\n'
+        'for cj in glob.glob(R + "/data/hmgapi/maps/*/*/*/*/car.json"):\n'
+        '    car = json.load(open(cj))\n'
+        '    for key in ("files", "app_files"):\n'
+        '        files = car.get(key)\n'
+        '        if not isinstance(files, dict):\n'
+        '            continue\n'
+        '        for path in files:\n'
+        '            f = R + path\n'
+        '            os.makedirs(os.path.dirname(f), exist_ok=True)\n'
+        '            if not os.path.exists(f):\n'
+        '                open(f, "wb").write(("stand-in " + path).encode())\n'
+        '            files[path] = hashlib.md5(open(f, "rb").read()).hexdigest()\n'
+        '    json.dump(car, open(cj, "w"), indent=2)\n'
+        'PY',
     )
+    old_unit = """unit() {   # unit <ro.build.product>: a fake head unit with the maps, the mod and the Wireless mod
+    R=$T/$1; rm -rf "$R"
+    mkdir -p "$R/system/lib" "$R/system/app" "$R/data/hmgapi/mods" "$R/data/hmgapi/settings/allow"
+    printf 'ro.build.product=%s\\nro.build.version.release=4.4.2\\n' "$1" > "$R/system/build.prop"
+    cp -r "$HMGAPI/maps" "$R/data/hmgapi/maps"
+    python3 -c 'import glob,json,sys; [print(p["id"]) for f in sorted(glob.glob(sys.argv[1]+"/core/hookpoints/*.json")) for p in json.load(open(f))["points"]]' "$HMGAPI" > "$R/data/hmgapi/maps/points.txt"
+    cp -r "$MOD" "$R/data/hmgapi/mods/aa-dpi"
+    cp -r "$HMGAPI/mods/wireless-carplay-aa" "$R/data/hmgapi/mods/wireless-carplay-aa"
+    # maps not yet checked on a car run only with "testing maps" on (the owner's switch)
+    touch "$R/data/hmgapi/settings/allow/testing_maps"
+    # each map is tied to its stock files' md5s: stand-ins here, and the copy's md5s for them
+    python3 - "$R" <<'PY'
+import glob, hashlib, json, os, sys
+R = sys.argv[1]
+for cj in glob.glob(R + "/data/hmgapi/maps/*/*/*/*/car.json"):
+    car = json.load(open(cj))
+    for key in ("files", "app_files"):
+        files = car.get(key)
+        if not isinstance(files, dict):
+            continue
+        for path in files:
+            f = R + path
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            if not os.path.exists(f):
+                open(f, "wb").write(("stand-in " + path).encode())
+            files[path] = hashlib.md5(open(f, "rb").read()).hexdigest()
+    json.dump(car, open(cj, "w"), indent=2)
+PY
+}"""
+    assert old_unit in s, "Expected unit() block in aa-dpi engine-test.sh"
     s = s.replace(
-        'cp -r "$HMGAPI/maps" "$R/data/hmgapi/maps"',
-        'cp -r "$T/expanded-maps" "$R/data/hmgapi/maps"',
-    )
-    s = s.replace(
-        'cp -r "$HMGAPI/mods/wireless-carplay-aa" "$R/data/hmgapi/mods/wireless-carplay-aa"',
-        'cp -r "${WIRELESS_MOD:-$HMGAPI/mods/wireless-carplay-aa}" "$R/data/hmgapi/mods/wireless-carplay-aa"\n'
-        '    mkdir -p "$R/system/onebin/USA" "$R/system/etc/permissions" "$R/sys/bus/sdio/devices/mmc1:0001:1"\n'
+        old_unit,
+        'unit() {\n'
+        '    R=$T/$1; rm -rf "$R"\n'
+        '    mkdir -p "$R/system" "$R/data/hmgapi"\n'
+        '    for sub in "$BASE/system"/*; do [ -e "$sub" ] && ln -s "$sub" "$R/system/${sub##*/}"; done\n'
+        '    ln -s "$BASE/sys" "$R/sys"\n'
+        '    ln -s "$BASE/data/hmgapi/maps" "$R/data/hmgapi/maps"\n'
+        '    cp -a "$BASE/data/hmgapi/mods" "$R/data/hmgapi/mods"\n'
+        '    cp -a "$BASE/data/hmgapi/settings" "$R/data/hmgapi/settings"\n'
+        '    printf \'ro.build.product=%s\\nro.build.version.release=4.4.2\\n\' "$1" > "$R/system/build.prop"\n'
         '    printf \'ro.build.product=%s\\nro.board.platform=tcc803x\\nro.build.version.release=4.4.2\\nro.mobis.onebindir=USA\\n\' "$1" > "$R/props.txt"\n'
-        '    echo "-/system/etc/permissions/com.hkmc.software.wifihotspot.xml" > "$R/system/onebin/USA/featurexml.cfg"',
+        '}',
+        1,
     )
     s = s.replace(
         'for cj in "$HMGAPI"/maps/*/*/*/*/car.json; do',
-        'for cj in "$T/expanded-maps"/*/*/*/*/car.json; do\n    grep -q "no stock /system/app/HKMC_GPM.odex" "$cj" && continue',
+        'for cj in "$T/expanded-maps"/*/*/*/*/car.json; do\n'
+        '    python3 -c \'import json,sys; c=json.load(open(sys.argv[1])); apps=c.get("apps"); sys.exit(0 if (apps is None or "androidauto" in apps) and "no stock /system/app/HKMC_GPM.odex" not in json.dumps(c.get("missing", {})) else 1)\' "$cj" || continue',
     )
     s = s.replace(
         'for m in "$HMGAPI"/maps/*/*/*/*; do',
-        'for c in "$T/expanded-maps"/*/*/*/*/car.json; do m=$(dirname "$c")',
+        'for c in "$T/expanded-maps"/*/*/*/*/car.json; do\n'
+        '    python3 -c \'import json,sys; c=json.load(open(sys.argv[1])); apps=c.get("apps"); sys.exit(0 if (apps is None or "androidauto" in apps) and "no stock /system/app/HKMC_GPM.odex" not in json.dumps(c.get("missing", {})) else 1)\' "$c" || continue\n'
+        '    m=$(dirname "$c")',
     )
     s = s.replace('"$HMGAPI"/maps/*/*/*/*/car.json', '"$T/expanded-maps"/*/*/*/*/car.json')
     s = s.replace('$HMGAPI/maps/$1/car.json', '$T/expanded-maps/$1/car.json')
     s = s.replace('${m#$HMGAPI/maps/}', '${m#$T/expanded-maps/}')
     s = s.replace(
-        'wireless="$HMGAPI/mods/wireless-carplay-aa/recipes/aa-tbt-$suffix.recipe"',
-        'wireless="${WIRELESS_MOD:-$HMGAPI/mods/wireless-carplay-aa}/recipes/aa-tbt-$suffix.recipe"',
-    )
-    s = s.replace(
         'HMGAPI_ROOT=$R HMGAPI_HOST=1 HMGAPI_PRODUCT=$P',
         'HMGAPI_ROOT=$R HMGAPI_HOST=1 HMGAPI_PRODUCT=$P HMGAPI_ONEBIN=USA',
     )
     s = s.replace(
-        '"hyundai/ceev/usa/260903 CEEV.USA.0000.V016.010.260903"',
-        '"hyundai/ceev/can/260206 CEEV.CAN.0000.V015.011.260206"',
+        'want = ["gpm.video_sink.nearest", "gpm.sensor_source.init", "gpm.sensor_source.speed"]',
+        'want = [("androidauto.VideoSink.nearest", "gpm.video_sink.nearest"), '
+        '("androidauto.SensorSource.init", "gpm.sensor_source.init"), '
+        '("androidauto.SensorSource.speed", "gpm.sensor_source.speed")]',
     )
     s = s.replace(
         'gone = [p for p in want if p not in have or p in missing]',
-        'gone = [p for p in want if (p not in have or p in missing) and not missing.get(p, "").startswith("no stock ")]',
+        'gone = [p[0] for p in want if not any(x in have and x not in missing for x in p) and not any(missing.get(x, "").startswith("no stock ") for x in p)]',
     )
     test_path.write_text(s, encoding="utf-8")
 

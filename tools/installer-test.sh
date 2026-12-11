@@ -118,6 +118,7 @@ mkdir -p "$BIN"
 cat > "$R/system/xbin/nemesis" <<EOF
 #!/bin/sh
 echo "nemesis [force=\${HMGAPI_FORCE:-unset}] \$*" >> "$T/events.log"
+echo "nemesis-env [with_nemesis=\${HMGAPI_WITH_NEMESIS:-unset}] \$1" >> "$T/events.log"
 if [ "\$1" = "uninstall" ]; then
     shift
     [ "\$1" = "--force" ] && shift
@@ -214,6 +215,9 @@ has "uninstalled old-cert dev.lemoyne.comfort APK on migration" "pm-uninstall de
 check "preserved hmgapi-comfort.json user settings across migration" '{"heat_high_f": 28, "wheel_enabled": true}' "$(cat "$R/data/hmgapi/settings/hmgapi-comfort.json")"
 hasnt "kept already-matching AwsomeFox egmp-aa-ev without remove" "hmgapid engine remove egmp-aa-ev" "$EVENTS"
 has "ensured block_ambient_light is off" "hmgapid allow block_ambient_light off" "$EVENTS"
+has "passed HMGAPI_WITH_NEMESIS=1 to core packages/hmgapi.zip install" "nemesis-env [with_nemesis=1] install" "$EVENTS"
+has "did NOT export global HMGAPI_WITH_NEMESIS=1 on uninstalls" "nemesis-env [with_nemesis=unset] uninstall" "$EVENTS"
+has "passed --gear-unknown-ok to hmgapid engine apply" "hmgapid engine apply --gear-unknown-ok" "$EVENTS"
 has "installed 06-light-vibes.hmgapi.zip" "06-light-vibes.hmgapi.zip" "$EVENTS"
 has "installed 07-eq-engine.hmgapi.zip" "07-eq-engine.hmgapi.zip" "$EVENTS"
 

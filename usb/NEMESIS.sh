@@ -2,7 +2,7 @@
 # Gen5W Suite Unified One-Tap Installer (executed by NEMESIS USB Handler as root).
 #
 # 1. Uninstalls legacy/competing standalone NEMESIS packages if installed.
-# 2. Installs or updates HMG-API Core 1.1.1-rc.30 (Home Wi-Fi + BLE + VehicleHub + QuickBoot + FastStart).
+# 2. Installs or updates HMG-API Core 2.0.0-alpha.1 (HMG-API 2.0 + BLE #173 + Launcher #303/#304).
 # 3. Verifies/enables the car's hook map (260507 + 260903) and pre-grants
 #    owner permissions for comfort and EV preconditioning commands.
 # 4. Installs all signed suite mods (preserving existing user settings across
@@ -171,13 +171,13 @@ if [ "$(getprop sys.boot_completed)" = 1 ]; then
 fi
 rm -rf /data/local/coldstart-heat /data/leafia /data/evergreen >/dev/null 2>&1
 
-# 2. Install or update HMG-API Core 1.1.1-rc.30 via NEMESIS
+# 2. Install or update HMG-API Core 2.0.0-alpha.1 via NEMESIS
 if [ -f /data/nemesis/apps/hmgapi/NEMESIS.data ]; then
     msg "Updating HMG-API Core from packages/hmgapi.zip"
-    out=$("$NEMESIS" install --update --force --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API update failed: $out"
+    out=$(HMGAPI_WITH_NEMESIS=1 "$NEMESIS" install --update --force --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API update failed: $out"
 else
     msg "Installing HMG-API Core from packages/hmgapi.zip"
-    out=$("$NEMESIS" install --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API install failed: $out"
+    out=$(HMGAPI_WITH_NEMESIS=1 "$NEMESIS" install --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API install failed: $out"
 fi
 msg "$out"
 
@@ -372,7 +372,7 @@ fi
 
 # 5. Single atomic engine apply + mod APKs + NEMESIS package listing sync
 msg "Applying all enabled mods in a single transaction"
-out=$("$HMGAPID" engine apply 2>&1) || fail_install "engine apply failed: $out"
+out=$("$HMGAPID" engine apply --gear-unknown-ok 2>&1) || fail_install "engine apply failed: $out"
 msg "$out"
 
 if [ "$(getprop sys.boot_completed)" = 1 ]; then
@@ -423,6 +423,6 @@ finish_log
 
 if [ -f "$USB/HMGAPI/AUTO_REBOOT" ]; then
     sleep 2
-    reboot
+    "$HMGAPID" reboot --gear-unknown-ok >/dev/null 2>&1 || reboot
 fi
 exit 0
