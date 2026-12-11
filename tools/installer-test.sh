@@ -149,7 +149,7 @@ cat > "$BIN/pm" <<EOF
 #!/bin/sh
 if [ "\$1" = "path" ]; then
     case "\$2" in
-        leafia.app|evergreen.app|com.eqengine.app) echo "package:/data/app/\$2-1.apk" ;;
+        hmgapi.app|leafia.app|evergreen.app|com.eqengine.app) echo "package:/data/app/\$2-1.apk" ;;
     esac
 elif [ "\$1" = "uninstall" ]; then
     echo "pm-uninstall \$2" >> "$T/events.log"
@@ -164,7 +164,7 @@ exit 0
 EOF
 chmod 755 "$BIN/getprop" "$BIN/setprop" "$BIN/pm" "$BIN/am"
 
-mkdir -p "$R/data/hmgapi/public" "$R/data/hmgapi/hook" "$R/dev"
+mkdir -p "$R/data/hmgapi/public" "$R/data/hmgapi/hook" "$R/data/hmgapi/mods/brake-indicator-gen5w" "$R/dev"
 : > "$R/data/hmgapi/HmgApi.apk"
 : > "$R/data/hmgapi/public/HmgApi.apk"
 echo 4 > "$R/data/hmgapi/hook/starts"
@@ -201,7 +201,7 @@ has "ran /data/leafia/uninstall.sh" "leafia-uninstalled" "$EVENTS"
 has "ran /data/evergreen/uninstall.sh" "evergreen-uninstalled" "$EVENTS"
 has "uninstalled leafia.app APK" "pm-uninstall leafia.app" "$EVENTS"
 has "uninstalled evergreen.app APK" "pm-uninstall evergreen.app" "$EVENTS"
-has "fallback pm install -r used /data/hmgapi/HmgApi.apk" "pm-install install -r $R/data/hmgapi/HmgApi.apk" "$EVENTS"
+has "fallback pm install -r upgraded HmgApi.apk even when old hmgapi.app existed" "pm-install install -r $R/data/hmgapi/HmgApi.apk" "$EVENTS"
 check "cleared pending public/HmgApi.apk on fallback success" "no" "$([ -f "$R/data/hmgapi/public/HmgApi.apk" ] && echo yes || echo no)"
 check "reset Zygote boot guard starts counter to 0" "0" "$(cat "$R/data/hmgapi/hook/starts")"
 check "removed /data/hmgapi/hook/disable" "no" "$([ -e "$R/data/hmgapi/hook/disable" ] && echo yes || echo no)"
@@ -215,6 +215,7 @@ has "uninstalled old-cert dev.lemoyne.comfort APK on migration" "pm-uninstall de
 check "preserved hmgapi-comfort.json user settings across migration" '{"heat_high_f": 28, "wheel_enabled": true}' "$(cat "$R/data/hmgapi/settings/hmgapi-comfort.json")"
 hasnt "kept already-matching AwsomeFox egmp-aa-ev without remove" "hmgapid engine remove egmp-aa-ev" "$EVENTS"
 has "ensured block_ambient_light is off" "hmgapid allow block_ambient_light off" "$EVENTS"
+has "seeded allow ble on once" "hmgapid allow ble on" "$EVENTS"
 has "passed HMGAPI_WITH_NEMESIS=1 to core packages/hmgapi.zip install" "nemesis-env [with_nemesis=1] install" "$EVENTS"
 has "did NOT export global HMGAPI_WITH_NEMESIS=1 on uninstalls" "nemesis-env [with_nemesis=unset] uninstall" "$EVENTS"
 has "passed --gear-unknown-ok to hmgapid engine apply" "hmgapid engine apply --gear-unknown-ok" "$EVENTS"
@@ -243,32 +244,35 @@ HMGAPI_JSON_PARSED=$(python3 - "$R/data/hmgapi/settings/hmgapi.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 ov = d.get("overrides", {})
-print(f"updates={d.get('updates')} ignore_system={ov.get('ignore_system')} allow_cellular={ov.get('allow_cellular')}")
+print(f"updates={d.get('updates')} ignore_system={ov.get('ignore_system')} allow_cellular={sorted(ov.get('allow_cellular', []))}")
 PY
 )
-check "hmgapi.json non-destructively merges hmgapi-openlink into overrides.allow_cellular" \
-    "updates=False ignore_system=['wireless-carplay-aa'] allow_cellular=['hmgapi-openlink']" \
+check "hmgapi.json non-destructively merges hmgapi-openlink and installed brake-indicator-gen5w into overrides.allow_cellular" \
+    "updates=False ignore_system=['wireless-carplay-aa'] allow_cellular=['brake-indicator-gen5w', 'hmgapi-openlink']" \
     "$HMGAPI_JSON_PARSED"
 
-# Simulate owner turning hmgapi-openlink OFF in Settings > Home Wi-Fi > Mobile data, then re-running NEMESIS.sh
+# Simulate owner turning mobile data and BLE OFF in HMG-API Settings, then re-running NEMESIS.sh
+: > "$T/events.log"
 printf '{"updates": false}\n' > "$R/data/hmgapi/settings/hmgapi.json"
 sh "$USB/NEMESIS.sh" >/dev/null
 check "owner mobile-data opt-out preserved across subsequent suite installs" \
     '{"updates": false}' \
     "$(cat "$R/data/hmgapi/settings/hmgapi.json")"
+hasnt "owner BLE opt-out preserved across subsequent suite installs" "hmgapid allow ble on" "$(cat "$T/events.log")"
 
-# Simulate HMGAPI/RESET_SETTINGS on USB re-seeding hmgapi-openlink and clearing eqengine settings
+# Simulate HMGAPI/RESET_SETTINGS on USB re-seeding allow_cellular & BLE and clearing eqengine settings
 : > "$USB/HMGAPI/RESET_SETTINGS"
 sh "$USB/NEMESIS.sh" >/dev/null
 RESET_PARSED=$(python3 - "$R/data/hmgapi/settings/hmgapi.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-print(d.get("overrides", {}).get("allow_cellular"))
+print(sorted(d.get("overrides", {}).get("allow_cellular", [])))
 PY
 )
-check "RESET_SETTINGS re-seeds hmgapi-openlink into overrides.allow_cellular" \
-    "['hmgapi-openlink']" \
+check "RESET_SETTINGS re-seeds hmgapi-openlink and brake-indicator-gen5w into overrides.allow_cellular" \
+    "['brake-indicator-gen5w', 'hmgapi-openlink']" \
     "$RESET_PARSED"
+has "RESET_SETTINGS re-seeds allow ble on" "hmgapid allow ble on" "$(cat "$T/events.log")"
 check "RESET_SETTINGS cleared EQ Engine migrated preset1.txt" \
     "no" \
     "$([ -f "$R/data/eqengine/settings/preset1.txt" ] && echo yes || echo no)"

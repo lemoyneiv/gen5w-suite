@@ -2,7 +2,7 @@
 # Gen5W Suite Unified One-Tap Installer (executed by NEMESIS USB Handler as root).
 #
 # 1. Uninstalls legacy/competing standalone NEMESIS packages if installed.
-# 2. Installs or updates HMG-API Core 2.0.0-alpha.1 (HMG-API 2.0 + BLE #173 + Launcher #303/#304).
+# 2. Installs or updates HMG-API Core 2.0.0-alpha.2 (HMG-API 2.0 + Home Wi-Fi + BLE #173 + Launcher #303/#304).
 # 3. Verifies/enables the car's hook map (260507 + 260903) and pre-grants
 #    owner permissions for comfort and EV preconditioning commands.
 # 4. Installs all signed suite mods (preserving existing user settings across
@@ -171,7 +171,7 @@ if [ "$(getprop sys.boot_completed)" = 1 ]; then
 fi
 rm -rf /data/local/coldstart-heat /data/leafia /data/evergreen >/dev/null 2>&1
 
-# 2. Install or update HMG-API Core 2.0.0-alpha.1 via NEMESIS
+# 2. Install or update HMG-API Core 2.0.0-alpha.2 via NEMESIS
 if [ -f /data/nemesis/apps/hmgapi/NEMESIS.data ]; then
     msg "Updating HMG-API Core from packages/hmgapi.zip"
     out=$(HMGAPI_WITH_NEMESIS=1 "$NEMESIS" install --update --force --accept-risk "$USB/packages/hmgapi.zip" 2>&1) || fail_install "HMG-API update failed: $out"
@@ -188,21 +188,32 @@ echo 0 > /data/hmgapi/hook/starts
 rm -f /data/hmgapi/hook/disable
 : > /data/hmgapi/hook/enable
 
-# Verify HmgApi.apk installed cleanly from 0711 /data/hmgapi/HmgApi.apk when Android is up
+# Verify HmgApi.apk installed or upgraded cleanly from /data/hmgapi/HmgApi.apk when Android is up
+# (install.sh leaves /data/hmgapi/public/HmgApi.apk behind whenever its own pm install -r fails)
 if [ "$(getprop sys.boot_completed)" = 1 ] && [ -f /data/hmgapi/HmgApi.apk ]; then
+    need_app=0
+    [ -f /data/hmgapi/public/HmgApi.apk ] && need_app=1
     case "$(pm path hmgapi.app 2>/dev/null)" in
         package:*) ;;
-        *)
-            msg "Ensuring HMG-API app is installed from /data/hmgapi/HmgApi.apk"
-            setprop sys.boot_completed 0
-            pm_out=$(pm install -r /data/hmgapi/HmgApi.apk 2>&1)
-            setprop sys.boot_completed 1
-            msg "$pm_out"
-            case "$pm_out" in
-                *Success*) rm -f /data/hmgapi/public/HmgApi.apk ;;
-            esac
-            ;;
+        *) need_app=1 ;;
     esac
+    if [ "$need_app" = 1 ]; then
+        msg "Ensuring HMG-API app is installed from /data/hmgapi/HmgApi.apk"
+        setprop sys.boot_completed 0
+        pm_out=$(pm install -r /data/hmgapi/HmgApi.apk 2>&1)
+        case "$pm_out" in
+            *Success*) ;;
+            *)
+                pm uninstall hmgapi.app >> "$LOG" 2>&1
+                pm_out=$(pm install /data/hmgapi/HmgApi.apk 2>&1)
+                ;;
+        esac
+        setprop sys.boot_completed 1
+        msg "$pm_out"
+        case "$pm_out" in
+            *Success*) rm -f /data/hmgapi/public/HmgApi.apk ;;
+        esac
+    fi
 fi
 
 HMGAPID=/system/bin/hmgapid
@@ -262,7 +273,9 @@ if [ -f "$USB/HMGAPI/RESET_SETTINGS" ]; then
           /data/hmgapi/settings/hmgapi-comfort.json \
           /data/hmgapi/settings/light-vibes.json \
           /data/hmgapi/settings/eq-engine.json \
-          /data/hmgapi/settings/.openlink_cellular_seeded
+          /data/hmgapi/settings/.ble_seeded \
+          /data/hmgapi/settings/.openlink_cellular_seeded \
+          /data/hmgapi/settings/.brake_indicator_cellular_seeded
     rm -rf /data/hmgapi/eqengine-migrate /data/eqengine/settings
 elif [ -f /data/hmgapi/mods/aa-dpi/mod.json ] && grep -q '"0\.2\.' /data/hmgapi/mods/aa-dpi/mod.json 2>/dev/null; then
     msg "Upgrading aa-dpi from 0.2.x -> 0.3.0: applying DPI 200, tap_limit=false, 60fps window"
@@ -274,6 +287,14 @@ elif [ -f /data/hmgapi/mods/aa-dpi/settings.json ] && [ -f /data/hmgapi/settings
     msg "Migrating aa-dpi tap_limit default to off"
     echo '{"dpi": 200, "real_dpi": "same", "tap_limit": false, "video_window": 6}' > /data/hmgapi/settings/aa-dpi.json
     chmod 600 /data/hmgapi/settings/aa-dpi.json
+fi
+
+# Seed Bluetooth LE switch (Settings > Vehicle > Bluetooth LE (testing)) on once so BLE mods work immediately while remaining toggleable
+if [ ! -f /data/hmgapi/settings/.ble_seeded ]; then
+    msg "Enabling Bluetooth LE switch once (toggleable in Settings > Vehicle > Bluetooth LE)"
+    "$HMGAPID" allow ble on >> "$LOG" 2>&1
+    : > /data/hmgapi/settings/.ble_seeded
+    chmod 600 /data/hmgapi/settings/.ble_seeded
 fi
 
 # Seed safe USB host-mode setting for official Open-HMG adb package when no user adb.json exists yet
@@ -322,11 +343,13 @@ install_suite_mod hmgapi-comfort      "$USB/HMGAPI/updates/05-hmgapi-comfort.hmg
 install_suite_mod light-vibes         "$USB/HMGAPI/updates/06-light-vibes.hmgapi.zip"         "$SUITE_UUID"
 install_suite_mod eq-engine           "$USB/HMGAPI/updates/07-eq-engine.hmgapi.zip"           "$SUITE_V2_UUID"
 
-# Seed hmgapi-openlink into hmgapi.json overrides.allow_cellular once (toggleable anytime in Settings > Home Wi-Fi > Mobile data)
-if [ ! -f /data/hmgapi/settings/.openlink_cellular_seeded ]; then
-    msg "Seeding hmgapi-openlink into /data/hmgapi/settings/hmgapi.json overrides.allow_cellular"
+# Seed hmgapi-openlink (and brake-indicator-gen5w when installed) into hmgapi.json overrides.allow_cellular once
+# (toggleable anytime in Settings > Home Wi-Fi > Mobile data)
+seed_allow_cellular() {
+    local mod_id=$1 marker=$2 hj="" l ac_tail ac_body ac_pre ac_after ac_open ov_pre ov_after ov_open ov_trim base
+    [ -f "$marker" ] && return 0
+    msg "Seeding $mod_id into /data/hmgapi/settings/hmgapi.json overrides.allow_cellular"
     HJ=/data/hmgapi/settings/hmgapi.json
-    hj=""
     if [ -f "$HJ" ]; then
         while IFS= read -r l || [ -n "$l" ]; do
             hj="$hj$l"
@@ -337,17 +360,17 @@ if [ ! -f /data/hmgapi/settings/.openlink_cellular_seeded ]; then
             ac_tail=${hj#*\"allow_cellular\"*\[}
             ac_body=${ac_tail%%\]*}
             case "$ac_body" in
-                *'"hmgapi-openlink"'*) ;;
+                *"\"$mod_id\""*) ;;
                 *'"'*)
                     ac_pre=${hj%%\"allow_cellular\"*}
                     ac_after=${hj#*\"allow_cellular\"}
                     ac_open=${ac_after#*\[}
-                    hj="${ac_pre}\"allow_cellular\": [\"hmgapi-openlink\", ${ac_open}" ;;
+                    hj="${ac_pre}\"allow_cellular\": [\"$mod_id\", ${ac_open}" ;;
                 *)
                     ac_pre=${hj%%\"allow_cellular\"*}
                     ac_after=${hj#*\"allow_cellular\"}
                     ac_open=${ac_after#*\[}
-                    hj="${ac_pre}\"allow_cellular\": [\"hmgapi-openlink\"${ac_open}" ;;
+                    hj="${ac_pre}\"allow_cellular\": [\"$mod_id\"${ac_open}" ;;
             esac ;;
         *'"overrides"'*)
             ov_pre=${hj%%\"overrides\"*}
@@ -355,19 +378,24 @@ if [ ! -f /data/hmgapi/settings/.openlink_cellular_seeded ]; then
             ov_open=${ov_after#*\{}
             ov_trim=${ov_open#"${ov_open%%[! ]*}"}
             case "$ov_trim" in
-                \}*) hj="${ov_pre}\"overrides\": {\"allow_cellular\": [\"hmgapi-openlink\"]${ov_trim}" ;;
-                *)   hj="${ov_pre}\"overrides\": {\"allow_cellular\": [\"hmgapi-openlink\"], ${ov_open}" ;;
+                \}*) hj="${ov_pre}\"overrides\": {\"allow_cellular\": [\"$mod_id\"]${ov_trim}" ;;
+                *)   hj="${ov_pre}\"overrides\": {\"allow_cellular\": [\"$mod_id\"], ${ov_open}" ;;
             esac ;;
         *:*\})
             base=${hj%\}}
-            hj="${base}, \"overrides\": {\"allow_cellular\": [\"hmgapi-openlink\"]}}" ;;
+            hj="${base}, \"overrides\": {\"allow_cellular\": [\"$mod_id\"]}}" ;;
         *)
-            hj='{"updates": false, "overrides": {"allow_cellular": ["hmgapi-openlink"]}}' ;;
+            hj="{\"updates\": false, \"overrides\": {\"allow_cellular\": [\"$mod_id\"]}}" ;;
     esac
     echo "$hj" > "$HJ"
     chmod 600 "$HJ"
-    : > /data/hmgapi/settings/.openlink_cellular_seeded
-    chmod 600 /data/hmgapi/settings/.openlink_cellular_seeded
+    : > "$marker"
+    chmod 600 "$marker"
+}
+
+seed_allow_cellular hmgapi-openlink /data/hmgapi/settings/.openlink_cellular_seeded
+if [ -d /data/hmgapi/mods/brake-indicator-gen5w ]; then
+    seed_allow_cellular brake-indicator-gen5w /data/hmgapi/settings/.brake_indicator_cellular_seeded
 fi
 
 # 5. Single atomic engine apply + mod APKs + NEMESIS package listing sync

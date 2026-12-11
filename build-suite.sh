@@ -14,7 +14,7 @@ set -e
 umask 022
 cd "$(dirname "$0")"
 SUITE_ROOT=$PWD
-SUITE_VER=1.1.32
+SUITE_VER=1.1.33
 
 if [ $# -gt 0 ]; then
     echo "usage: $0" >&2
@@ -57,8 +57,8 @@ if [ ! -e "$HOME/.hmgapi" ] && [ "$KEY_DIR" != "$HOME/.hmgapi" ]; then
 fi
 
 CORE_APP_KEY="$KEY_DIR/hmgapi-core-app.p12"
-if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "2.0.0-alpha.1" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-2.0.0-alpha.1-nemesis-package.zip" ]; then
-    echo "== Building HMG-API Core 2.0.0-alpha.1 & Mod SDK =="
+if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "2.0.0-alpha.2" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-2.0.0-alpha.2-nemesis-package.zip" ]; then
+    echo "== Building HMG-API Core 2.0.0-alpha.2 & Mod SDK =="
     (cd "$HMGAPI" && HMGAPI_KEY="$CORE_APP_KEY" ./build.sh && ./build.sh sdk && sh tools/mkinstallers.sh)
 fi
 HMGAPI_SDK=${HMGAPI_SDK:-$HMGAPI/out/sdk}
