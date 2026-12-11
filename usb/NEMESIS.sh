@@ -2,14 +2,15 @@
 # Gen5W Suite Unified One-Tap Installer (executed by NEMESIS USB Handler as root).
 #
 # 1. Uninstalls legacy/competing standalone NEMESIS packages if installed.
-# 2. Installs or updates HMG-API Core 2.0.0-alpha.5 incrementally (skipping reinstall when
+# 2. Installs or updates HMG-API Core 2.0.0-alpha.6 incrementally (skipping reinstall when
 #    HMGAPI/CORE_STAMP and on-unit binaries already match), driving HMG-API 2.0's full-screen
 #    ProgressActivity across the entire 12-step suite installation without premature reboot prompts.
 # 3. Verifies/enables the car's hook map (260507 + 260903) and pre-grants owner permissions
 #    incrementally (skipping redundant JVM calls when already configured).
-# 4. Installs changed signed suite mods (skipping unchanged mods whose META-HMGAPI/manifest.json
-#    already matches HMGAPI/MOD_STAMPS, while preserving settings across author-key migrations),
-#    seeds hmgapi-openlink into overrides.allow_cellular, and runs one atomic `hmgapid engine apply`.
+# 4. Installs changed signed suite mods (plus any extra drop-in HMGAPI/updates/*.zip packages,
+#    skipping unchanged suite mods whose META-HMGAPI/manifest.json already matches HMGAPI/MOD_STAMPS,
+#    while preserving settings across author-key migrations), seeds hmgapi-openlink into
+#    overrides.allow_cellular, and runs one atomic `hmgapid engine apply`.
 # 5. Syncs mod APKs and NEMESIS Manager package listings, then marks ProgressActivity done so
 #    the owner can tap "Restart now" safely at the very end.
 
@@ -24,8 +25,8 @@ esac
 cd "$USB" || exit 1
 USB=$PWD
 
-SUITE_VER="1.1.36"
-CORE_VER="2.0.0-alpha.5"
+SUITE_VER="1.1.37"
+CORE_VER="2.0.0-alpha.6"
 SUITE_STEPS=12
 SUITE_PID=$$
 SUITE_TITLE="Installing Gen5W Suite v${SUITE_VER}"
@@ -278,7 +279,7 @@ if [ "$(getprop sys.boot_completed)" = 1 ]; then
 fi
 rm -rf /data/local/coldstart-heat /data/leafia /data/evergreen >/dev/null 2>&1
 
-# 2. Install or update HMG-API Core 2.0.0-alpha.5 via NEMESIS (or skip when verified up to date)
+# 2. Install or update HMG-API Core 2.0.0-alpha.6 via NEMESIS (or skip when verified up to date)
 core_up_to_date() {
     local k v want_ver="" ok_stamp=0
     [ ! -f "$USB/HMGAPI/FORCE_REINSTALL" ] && [ ! -f "$USB/HMGAPI/RESET_SETTINGS" ] || return 1
@@ -582,6 +583,35 @@ install_suite_mod 8  "Comfort & Startup"               hmgapi-comfort      "$USB
 install_suite_mod 9  "Light Vibes"                     light-vibes         "$USB/HMGAPI/updates/06-light-vibes.hmgapi.zip"         "$SUITE_UUID"
 install_suite_mod 10 "EQ Engine"                       eq-engine           "$USB/HMGAPI/updates/07-eq-engine.hmgapi.zip"           "$SUITE_V2_UUID"
 
+# Also install any extra drop-in HMG-API mod packages placed in HMGAPI/updates/*.zip
+for extra_zip in "$USB/HMGAPI/updates"/*.zip; do
+    [ -f "$extra_zip" ] || continue
+    extra_name=${extra_zip##*/}
+    case "$extra_name" in
+        0[1-7]-*.hmgapi.zip) continue ;;
+    esac
+    extra_id=${extra_name%.hmgapi.zip}
+    extra_id=${extra_id%.zip}
+    extra_id=${extra_id%-v[0-9]*}
+    suite_progress 10 "Installing extra USB mod $extra_name"
+    msg "Installing extra USB mod from $extra_name"
+    if ! out=$("$HMGAPID" engine install "$extra_zip" --force --any-car --from-nemesis 2>&1); then
+        case "$out" in
+            *"signed by a different author (uuid $SUITE_UUID, installed mod has $SUITE_V2_UUID)"*|*"signed by a different author (uuid $SUITE_V2_UUID, installed mod has $SUITE_UUID)"*)
+                if [ -d "/data/hmgapi/mods/$extra_id" ]; then
+                    msg "Migrating $extra_id between lemoyneiv author keys (preserving settings)"
+                    "$HMGAPID" engine remove "$extra_id" --from-nemesis >> "$LOG" 2>&1
+                    out=$("$HMGAPID" engine install "$extra_zip" --force --any-car --from-nemesis 2>&1) || fail_install "Install of $extra_name failed: $out"
+                else
+                    fail_install "Install of $extra_name failed: $out"
+                fi ;;
+            *) fail_install "Install of $extra_name failed: $out" ;;
+        esac
+    fi
+    msg "$out"
+    MODS_UPDATED=$((MODS_UPDATED + 1))
+done
+
 # Seed hmgapi-openlink (and brake-indicator-gen5w when installed) into hmgapi.json overrides.allow_cellular once
 # (toggleable anytime in Settings > Home Wi-Fi > Mobile data)
 seed_allow_cellular() {
@@ -644,9 +674,39 @@ msg "$out"
 
 suite_progress 12 "Syncing companion apps and NEMESIS package list"
 if [ "$(getprop sys.boot_completed)" = 1 ]; then
+    if [ -d /data/data/dev.lemoyne.brakeindicator/shared_prefs ]; then
+        mkdir -p /data/hmgapi/brake-indicator-vault && chmod 700 /data/hmgapi/brake-indicator-vault
+        for bxf in /data/data/dev.lemoyne.brakeindicator/shared_prefs/*.xml; do
+            [ -f "$bxf" ] && cp "$bxf" "/data/hmgapi/brake-indicator-vault/${bxf##*/}" && chmod 600 "/data/hmgapi/brake-indicator-vault/${bxf##*/}"
+        done
+    fi
     msg "Syncing mod companion APKs"
     out=$("$HMGAPID" engine apps 2>&1) || msg "note: engine apps: $out"
     msg "$out"
+    case "$out" in
+        *dev.lemoyne.brakeindicator*INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES*)
+            msg "Migrating dev.lemoyne.brakeindicator APK signing key (preserving shared_prefs via vault)"
+            pm uninstall dev.lemoyne.brakeindicator >> "$LOG" 2>&1
+            out=$("$HMGAPID" engine apps 2>&1) || msg "note: engine apps retry: $out"
+            msg "$out"
+            if [ -d /data/hmgapi/brake-indicator-vault ] && [ -f /data/system/packages.list ] && [ -d /data/data/dev.lemoyne.brakeindicator ]; then
+                bi_uid=""
+                while read -r p u rest; do
+                    if [ "$p" = "dev.lemoyne.brakeindicator" ]; then bi_uid=$u; break; fi
+                done < /data/system/packages.list
+                if [ -n "$bi_uid" ]; then
+                    mkdir -p /data/data/dev.lemoyne.brakeindicator/shared_prefs
+                    chown "$bi_uid:$bi_uid" /data/data/dev.lemoyne.brakeindicator/shared_prefs 2>/dev/null
+                    chmod 771 /data/data/dev.lemoyne.brakeindicator/shared_prefs 2>/dev/null
+                    for bvf in /data/hmgapi/brake-indicator-vault/*.xml; do
+                        [ -f "$bvf" ] || continue
+                        cp "$bvf" "/data/data/dev.lemoyne.brakeindicator/shared_prefs/${bvf##*/}"
+                        chown "$bi_uid:$bi_uid" "/data/data/dev.lemoyne.brakeindicator/shared_prefs/${bvf##*/}" 2>/dev/null
+                        chmod 660 "/data/data/dev.lemoyne.brakeindicator/shared_prefs/${bvf##*/}" 2>/dev/null
+                    done
+                fi
+            fi ;;
+    esac
 fi
 
 # Restore any migrated EQ Engine presets/settings and set com.eqengine.app ownership
