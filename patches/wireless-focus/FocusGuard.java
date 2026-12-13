@@ -47,12 +47,13 @@ public final class FocusGuard {
     private FocusGuard() {}
 
     static final String PROJECTION_FOCUS = "hmgapi.mods.wireless.PROJECTION_FOCUS";
+    static final String BTAUDIO_DRIVER_OPEN = "hmgapi.mods.wireless.BTAUDIO_DRIVER_OPEN";
     /** Held by DiPO and GPM (both android.uid.system, uid 1000); prevents unprivileged apps spoofing PROJECTION_FOCUS. */
     private static final String BROADCAST_PERM = "android.permission.WRITE_SECURE_SETTINGS";
     /** Held by HKMC_BtAudio (gid aid_bt_admin); paired with Intent.setPackage(PKG_BTAUDIO). */
     private static final String RECEIVER_PERM = "android.permission.BLUETOOTH_ADMIN";
     static final int MAX_CAMERA_RETRIES = 45;
-    private static final long BOOT_CATCHUP_UPTIME_MS = 45_000L;
+    private static final long BOOT_CATCHUP_UPTIME_MS = 75_000L;
     private static final long LOG_THROTTLE_MS = 2_000L;
 
     static final FocusPolicy POLICY = new FocusPolicy();
@@ -103,10 +104,9 @@ public final class FocusGuard {
     }
 
     public static void btAudio(final ModContext mod, final LoadedApp app) {
-        // Confirm we only hook HKMC_BtAudio's dedicated process (radio, SXM, USB media,
-        // DiPO, and GPM each run in their own separate processes on Gen5W).
-        if (!FocusPolicy.PKG_BTAUDIO.equals(app.packageName)
-                || !FocusPolicy.PKG_BTAUDIO.equals(app.processName)) {
+        // Hook all HKMC_BtAudio processes (MusicService runs in com.daudio.av.app.btaudio.ui
+        // and MusicActivityNew runs in com.daudio.av.app.btaudio.ui:Activity on Gen5W).
+        if (!FocusPolicy.PKG_BTAUDIO.equals(app.packageName)) {
             return;
         }
         if (!hasModeHooks()) {
@@ -123,6 +123,9 @@ public final class FocusGuard {
                 long t = now();
                 if (POLICY.shouldBlockBtAudioFocus(stream, mode, t)) {
                     p.setResult(AudioManager.AUDIOFOCUS_REQUEST_FAILED);
+                    if (POLICY.armColdBootHijackReclaim(t)) {
+                        scheduleReclaim(mod, app.context, 250L, 0);
+                    }
                     if (t - lastBlockedLogAt >= LOG_THROTTLE_MS) {
                         lastBlockedLogAt = t;
                         mod.log("projection focus: declined startup Bluetooth Audio requestAudioFocus (stream="
@@ -189,8 +192,12 @@ public final class FocusGuard {
             protected void beforeHookedMethod(Param p) {
                 if (!active(mod)) return;
                 Intent intent = p.args.length > 0 && p.args[0] instanceof Intent ? (Intent) p.args[0] : null;
-                if (POLICY.shouldBlockBtActivityLaunch(targetPackage(intent), now())) {
+                long t = now();
+                if (POLICY.shouldBlockBtActivityLaunch(targetPackage(intent), t)) {
                     p.setResult(null);
+                    if (POLICY.armColdBootHijackReclaim(t)) {
+                        scheduleReclaim(mod, app.context, 250L, 0);
+                    }
                     mod.log("projection focus: suppressed startup Bluetooth Audio activity launch");
                 }
             }
@@ -268,7 +275,8 @@ public final class FocusGuard {
                     if (!active(mod) || i == null) return;
                     int src = FocusPolicy.parseSource(i.getStringExtra("source"));
                     String state = i.getStringExtra("state");
-                    boolean yieldNow = POLICY.onProjectionEvent(src, state, now());
+                    boolean coldBoot = "connected".equals(state) && SystemClock.uptimeMillis() < BOOT_CATCHUP_UPTIME_MS;
+                    boolean yieldNow = POLICY.onProjectionEvent(src, state, now(), coldBoot);
                     if (yieldNow) {
                         yieldBtAudioFocus(mod);
                     }
@@ -280,24 +288,39 @@ public final class FocusGuard {
                     }
                 }
             }, new IntentFilter(PROJECTION_FOCUS), BROADCAST_PERM, null);
+
+            app.context.registerReceiver(new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent i) {
+                    if (!active(mod) || i == null) return;
+                    int src = FocusPolicy.parseSource(i.getStringExtra("source"));
+                    POLICY.onProjectionEvent(src, "driver_bt", now(), false);
+                    cancelReclaims();
+                }
+            }, new IntentFilter(BTAUDIO_DRIVER_OPEN), RECEIVER_PERM, null);
         } catch (Throwable t) {
             mod.error("projection focus: receiver in btaudio", t);
         }
 
-        // If HKMC_BtAudio forked slightly after CarPlay/AA already connected during early boot,
-        // catch up once so boot-restored Mode 54 still yields to the active startup session.
+        // If HKMC_BtAudio forked after CarPlay/AA already connected during early boot,
+        // catch up once even when projection is already in foreground (115/116) so delayed
+        // BOOT_COMPLETED receivers (e.g. mediagate BTAudioStatusReceiver) stay guarded.
         if (SystemClock.uptimeMillis() < BOOT_CATCHUP_UPTIME_MS) {
             mainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     if (!active(mod) || POLICY.inStartupWindow(now())) return;
-                    if (currentMode(app.context) != FocusPolicy.MODE_BT_AUDIO) return;
                     int src = isCarPlayConnected(app.context) ? FocusPolicy.SOURCE_CARPLAY
                             : isAndroidAutoConnected(app.context) ? FocusPolicy.SOURCE_ANDROID_AUTO
                             : FocusPolicy.SOURCE_NONE;
-                    if (src != FocusPolicy.SOURCE_NONE && POLICY.onProjectionEvent(src, "connected", now())) {
-                        yieldBtAudioFocus(mod);
-                        scheduleReclaim(mod, app.context, 250L, 0);
+                    if (src == FocusPolicy.SOURCE_NONE) return;
+                    if (POLICY.onProjectionEvent(src, "connected", now(), true)) {
+                        int mode = currentMode(app.context);
+                        POLICY.observeMode(mode);
+                        if (mode == FocusPolicy.MODE_BT_AUDIO || micomAudioMode(app.context) == FocusPolicy.MICOM_BT_AUDIO) {
+                            yieldBtAudioFocus(mod);
+                            scheduleReclaim(mod, app.context, 250L, 0);
+                        }
                     }
                 }
             }, 300L);
@@ -375,7 +398,7 @@ public final class FocusGuard {
         });
         mod.hook(cl, "dipo.carplay.session_finalized", new MethodHook() {
             @Override
-            protected void afterHookedMethod(Param p) {
+            protected void beforeHookedMethod(Param p) {
                 if (cpSessionUp) {
                     cpSessionUp = false;
                     cpConnecting = false;
@@ -406,11 +429,26 @@ public final class FocusGuard {
         int mode = currentMode(context);
         boolean pgsCam = isPgsCameraActive();
         String top = topPackage(context);
+        int prevSrc = POLICY.activeSource();
         if (POLICY.onBtScreenOpened(mode, pgsCam, top, t)) {
             cancelReclaims();
+            notifyBtDriverOpen(mod, context, FocusPolicy.sourceCode(prevSrc));
             String act = activity == null ? "?" : activity.getClass().getSimpleName();
             mod.log("projection focus: driver Bluetooth Audio open (" + trigger + " " + act
                     + ", mode=" + mode + ", top=" + top + ") ended startup window");
+        }
+    }
+
+    static void notifyBtDriverOpen(ModContext mod, Context context, String source) {
+        if (context == null) return;
+        try {
+            Intent i = new Intent(BTAUDIO_DRIVER_OPEN);
+            i.setPackage(FocusPolicy.PKG_BTAUDIO);
+            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            i.putExtra("source", source);
+            context.sendBroadcast(i, RECEIVER_PERM);
+        } catch (Throwable t) {
+            mod.error("projection focus driver open broadcast", t);
         }
     }
 

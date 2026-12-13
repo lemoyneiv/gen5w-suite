@@ -586,6 +586,7 @@ def patch_boot_sh(repo: Path) -> None:
         '[ -z "$EQE_TEST_ROOT" ] && [ -x /system/bin/mount ] && MOUNT=/system/bin/mount\n'
         'RAM=/dev/eqengine\n'
         'CAP_MAX=${EQE_CAP_MAX:-45}\n'
+        'RESUME_DELAY=${EQE_RESUME_DELAY:-10}\n'
         'HMGAPID_BIN=${EQE_HMGAPID:-}\n'
         'NEED_MOD_SYNC=0\n'
         '_inst_st=""\n'
@@ -593,6 +594,7 @@ def patch_boot_sh(repo: Path) -> None:
         'if [ -n "$EQE_TEST_ROOT" ]; then\n'
         '    RAM=${EQE_RAM_DIR:-$S}\n'
         '    [ -z "$EQE_CAP_MAX" ] && CAP_MAX=0\n'
+        '    [ -z "$EQE_RESUME_DELAY" ] && RESUME_DELAY=0\n'
         '    MOD_DIR=${EQE_MOD_DIR:-}\n'
         'else\n'
         '    [ -z "$HMGAPID_BIN" ] && [ -x /system/bin/hmgapid ] && HMGAPID_BIN=/system/bin/hmgapid\n'
@@ -819,24 +821,26 @@ def patch_boot_sh(repo: Path) -> None:
         '}\n'
         '\n'
         'is_silent_parked_wake() {\n'
-        '    pcm_running && return 1\n'
         '    [ -f ${EQE_TEST_ROOT:-}/dev/.openlink-bt ] && return 0\n'
-        '    [ -n "$HMGAPID_BIN" ] || return 1\n'
-        '    _vo=$($HMGAPID_BIN vehicle power 2>/dev/null)\n'
-        '    _vp=""\n'
-        '    if [ -n "$_vo" ]; then\n'
-        '        while read -r _vk _vv _vr; do\n'
-        '            case "$_vk" in\n'
-        '                power) _vp=$_vv ;;\n'
-        '            esac\n'
-        '        done <<EOF_VEH\n'
+        '    if [ -n "$HMGAPID_BIN" ]; then\n'
+        '        _vo=$($HMGAPID_BIN vehicle power 2>/dev/null)\n'
+        '        _vp=""\n'
+        '        if [ -n "$_vo" ]; then\n'
+        '            while read -r _vk _vv _vr; do\n'
+        '                case "$_vk" in\n'
+        '                    power) _vp=$_vv ;;\n'
+        '                esac\n'
+        '            done <<EOF_VEH\n'
         '$_vo\n'
         'EOF_VEH\n'
+        '        fi\n'
+        '        case "$_vp" in\n'
+        '            delay_mode|adm|preparing_off|off) return 0 ;;\n'
+        '            on|logic_on|system_ready) return 1 ;;\n'
+        '        esac\n'
         '    fi\n'
-        '    case "$_vp" in\n'
-        '        delay_mode|adm|preparing_off|off) return 0 ;;\n'
-        '        on|logic_on|system_ready) return 1 ;;\n'
-        '    esac\n'
+        '    pcm_running && return 1\n'
+        '    [ -n "$HMGAPID_BIN" ] || return 1\n'
         '    if [ "${EQE_EARLY_BOOT_GUARD:-1}" = 1 ] && [ "$(up)" -lt 25 ]; then\n'
         '        return 0\n'
         '    fi\n'
@@ -1157,8 +1161,15 @@ def patch_boot_sh(repo: Path) -> None:
         'fi\n'
         'conv_quality\n'
         'setprop af.resampler.quality $CONV\n'
+        'RESUME_PENDING=0\n'
+        'RESUME_AT=0\n'
         'if ! is_silent_parked_wake; then\n'
-        '    start_capture\n'
+        '    if [ $RESUME_DELAY -gt 0 ]; then\n'
+        '        RESUME_PENDING=1\n'
+        '        RESUME_AT=$(up)\n'
+        '    else\n'
+        '        start_capture\n'
+        '    fi\n'
         'fi',
         "boot.sh post-mount tmpfs, cpwatch init, and silent-wake capture guard",
     )
@@ -1193,7 +1204,11 @@ def patch_boot_sh(repo: Path) -> None:
         '    # only while not known)\n'
         '    [ -z "$ZYPID" ] && ZYPID=$(zygote_pid)\n'
         '    [ -n "$ZYPID" ] && [ "$FX_FARM" != "$ZYPID" ] && fx_farm_check\n'
+        '    RESUME_READY=1\n'
         '    if is_silent_parked_wake; then\n'
+        '        RESUME_PENDING=0\n'
+        '        RESUME_AT=0\n'
+        '        RESUME_READY=0\n'
         '        if [ $SILENT_DORMANT = 0 ]; then\n'
         '            SILENT_DORMANT=1\n'
         '            stop_capture\n'
@@ -1204,9 +1219,26 @@ def patch_boot_sh(repo: Path) -> None:
         '        if [ $SILENT_DORMANT = 1 ]; then\n'
         '            SILENT_DORMANT=0\n'
         '            RESUME_KICK=1\n'
-        '            event "cabin active: resuming EQ Engine audio monitoring"\n'
+        '            if [ $RESUME_DELAY -gt 0 ]; then\n'
+        '                RESUME_PENDING=1\n'
+        '                RESUME_AT=$NOW\n'
+        '                event "cabin active: deferring EQ Engine audio monitoring ${RESUME_DELAY}s"\n'
+        '            else\n'
+        '                RESUME_PENDING=0\n'
+        '                event "cabin active: resuming EQ Engine audio monitoring"\n'
+        '            fi\n'
         '        fi\n'
-        '        cap_check\n'
+        '        if [ $RESUME_PENDING = 1 ]; then\n'
+        '            if [ $((NOW - RESUME_AT)) -lt $RESUME_DELAY ]; then\n'
+        '                RESUME_READY=0\n'
+        '            else\n'
+        '                RESUME_PENDING=0\n'
+        '                event "cabin active: resuming EQ Engine audio monitoring"\n'
+        '            fi\n'
+        '        fi\n'
+        '        if [ $RESUME_READY = 1 ]; then\n'
+        '            cap_check\n'
+        '        fi\n'
         '    fi',
         "boot.sh silent parked wake dormancy in main loop",
     )
@@ -1252,10 +1284,10 @@ def patch_boot_sh(repo: Path) -> None:
         '        [ -f $S/resampler.log.1 ] && chmod 644 $S/resampler.log.1\n'
         '    fi\n'
         '    write_status\n'
-        '    # Start the EQ service as soon as Android has started and status is written (unless dormant in a silent parked wake).\n'
+        '    # Start the EQ service as soon as Android has started and status is written (unless dormant or settling projection).\n'
         '    if [ "$(getprop sys.boot_completed)" = 1 ]; then\n'
         '        sync_app_owner\n'
-        '        if [ $SILENT_DORMANT = 0 ]; then\n'
+        '        if [ $SILENT_DORMANT = 0 ] && [ $RESUME_READY = 1 ]; then\n'
         '            if [ $SVC_STARTED = 0 ]; then\n'
         '                SVC_STARTED=1\n'
         '                RESUME_KICK=0\n'
@@ -1687,19 +1719,46 @@ while [ $i -lt 60 ] && [ -f "$SROOT/dev/eqengine/resampler.pid" ]; do
 done
 check "resampler.log logcat capture auto-stopped at CAP_MAX" "no" "$(test -f "$SROOT/dev/eqengine/resampler.pid" && echo yes || echo no)"
 
-# 3c. Service restart SIGTERM (mod still enabled) keeps overlay mounted; mod-disable SIGTERM unmounts!
+# 3c. Verify power=adm stays dormant even when pcm2p/sub0/status is RUNNING, EQE_RESUME_DELAY projection settle deferral,
+#     service restart SIGTERM (mod still enabled) keeps overlay mounted, and mod-disable SIGTERM unmounts!
 kill -TERM "$BPID"
 wait "$BPID" 2>/dev/null || true
 check "SIGTERM while enabled keeps audio_effects.conf overlay in place" \\
     "69613834029b0e891c927e5843077c0d" \\
     "$(md5sum "$SROOT/system/etc/audio_effects.conf" | cut -d' ' -f1)"
 
+mkdir -p "$SROOT/proc/asound/card0/pcm2p/sub0"
+echo "state: RUNNING" > "$SROOT/proc/asound/card0/pcm2p/sub0/status"
+printf 'power adm\\ndoors.closed 1\\n' > "$T/veh.txt"
+echo "30.00 2.00" > "$SROOT/proc/uptime"
+rm -f "$T/am.log" "$T/keeper.log" "$T/logcat.log" "$SROOT/data/eqengine/state/events.log"
 PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_PROC="$SROOT/proc" \\
     EQE_RAM_DIR="$SROOT/dev/eqengine" EQE_HMGAPID="$T/stubs/hmgapid" \\
-    EQE_CAP_MAX=6 EQE_GOOD_AFTER=10 EQE_KEEP_CMD="$T/stubs/keeper" \\
+    EQE_RESUME_DELAY=6 EQE_CAP_MAX=6 EQE_GOOD_AFTER=10 EQE_KEEP_CMD="$T/stubs/keeper" \\
     sh "$M/bin/boot.sh" >/dev/null 2>&1 &
 BPID=$!
-/bin/sleep 0.1
+i=0
+while [ $i -lt 40 ] && ! grep -q "silent parked wake detected" "$SROOT/data/eqengine/state/events.log" 2>/dev/null; do
+    /bin/sleep 0.02
+    i=$((i + 1))
+done
+has "power=adm enters dormancy even when pcm2p is RUNNING" "silent parked wake detected" "$(cat "$SROOT/data/eqengine/state/events.log")"
+check "power=adm with pcm2p RUNNING did NOT start EqService" "no" "$(test -f "$T/am.log" && echo yes || echo no)"
+check "power=adm with pcm2p RUNNING did NOT start 48 kHz keeper" "no" "$(test -f "$T/keeper.log" && echo yes || echo no)"
+
+printf 'power on\\ndoors.closed 1\\n' > "$T/veh.txt"
+i=0
+while [ $i -lt 60 ] && [ ! -f "$T/keeper.log" ]; do
+    /bin/sleep 0.02
+    i=$((i + 1))
+done
+has "EQE_RESUME_DELAY logged 6s projection settle deferral on adm -> on" \\
+    "cabin active: deferring EQ Engine audio monitoring 6s" "$(cat "$SROOT/data/eqengine/state/events.log")"
+has "EQE_RESUME_DELAY resumed monitoring after 6s settle window" \\
+    "cabin active: resuming EQ Engine audio monitoring" "$(cat "$SROOT/data/eqengine/state/events.log")"
+has "EQE_RESUME_DELAY started 48 kHz keeper after settle window" "keeper" "$(cat "$T/keeper.log" 2>/dev/null)"
+rm -rf "$SROOT/proc/asound"
+
 : > "$SROOT/mod_disabled"
 kill -TERM "$BPID"
 wait "$BPID" 2>/dev/null || true

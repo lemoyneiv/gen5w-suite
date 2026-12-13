@@ -46,6 +46,12 @@ public final class FocusPolicy {
     public static final long CONNECTING_LEASE_MS = 15_000L;
     /** Short post-connect startup window after CarPlay/AA reports connected. */
     public static final long CONNECT_WINDOW_MS = 8_000L;
+    /**
+     * Extended post-connect window during head-unit cold boot so delayed
+     * BOOT_COMPLETED receivers (e.g. com.hkmc.av.app.mediagate BTAudioStatusReceiver
+     * firing 20-30 s after early projection connect) cannot hijack Mode 54.
+     */
+    public static final long COLD_BOOT_CONNECT_WINDOW_MS = 35_000L;
     /** Hard ceiling on camera-deferred startup reclaim (e.g. long reverse maneuver). */
     public static final long MAX_CAMERA_DEFER_MS = 60_000L;
     /** Expiry for a handshake-only BT pick if the projection session never reaches connected. */
@@ -72,6 +78,8 @@ public final class FocusPolicy {
     private long connectingUntil;
     private long connectStartedAt;
     private long connectWindowUntil;
+    private boolean coldBootWindow;
+    private boolean coldBootReclaimRearmed;
     private boolean reclaimPending;
     private boolean cameraDeferring;
     private boolean sawProjectionForeground;
@@ -89,6 +97,12 @@ public final class FocusPolicy {
         return SOURCE_NONE;
     }
 
+    public static String sourceCode(int source) {
+        if (source == SOURCE_CARPLAY) return "cp";
+        if (source == SOURCE_ANDROID_AUTO) return "aa";
+        return "";
+    }
+
     public static String shortcutForAction(int action) {
         if (action == ACTION_RECLAIM_CARPLAY) return SHORTCUT_CARPLAY;
         if (action == ACTION_RECLAIM_ANDROID_AUTO) return SHORTCUT_ANDROID_AUTO;
@@ -104,14 +118,32 @@ public final class FocusPolicy {
         return false;
     }
 
+    public synchronized int activeSource() {
+        return activeSource;
+    }
+
     /**
      * Records a projection lifecycle signal ("connecting", "connected",
-     * "aborted", "disconnected").
+     * "aborted", "disconnected", "driver_bt").
      *
      * @return true when Bluetooth Audio should immediately yield any media
      *         AudioFocus listeners it grabbed earlier during boot/connect
      */
     public synchronized boolean onProjectionEvent(int source, String state, long nowMs) {
+        return onProjectionEvent(source, state, nowMs, false);
+    }
+
+    public synchronized boolean onProjectionEvent(int source, String state, long nowMs, boolean coldBoot) {
+        if ("driver_bt".equals(state)) {
+            int target = (source == SOURCE_CARPLAY || source == SOURCE_ANDROID_AUTO) ? source : activeSource;
+            if (target != SOURCE_NONE) {
+                setDriverPickedBt(target, true);
+            }
+            if (inStartupWindow(nowMs) || reclaimPending) {
+                clearStartupWindow();
+            }
+            return false;
+        }
         if ((source != SOURCE_CARPLAY && source != SOURCE_ANDROID_AUTO) || state == null) {
             return false;
         }
@@ -136,7 +168,9 @@ public final class FocusPolicy {
             activeSource = source;
             connectingUntil = 0L;
             connectStartedAt = nowMs;
-            connectWindowUntil = nowMs + CONNECT_WINDOW_MS;
+            coldBootWindow = coldBoot;
+            coldBootReclaimRearmed = false;
+            connectWindowUntil = nowMs + (coldBoot ? COLD_BOOT_CONNECT_WINDOW_MS : CONNECT_WINDOW_MS);
             reclaimPending = true;
             cameraDeferring = false;
             sawProjectionForeground = false;
@@ -160,6 +194,24 @@ public final class FocusPolicy {
             return false;
         }
         return false;
+    }
+
+    /**
+     * Re-arms a one-shot mode reclaim if a delayed cold-boot BOOT_COMPLETED
+     * receiver (such as BTAudioStatusReceiver switching ModeManager to Mode 54)
+     * triggers a blocked Bluetooth Audio focus request or self-launch after
+     * projection had already reached foreground.
+     */
+    public synchronized boolean armColdBootHijackReclaim(long nowMs) {
+        if (!coldBootWindow || !inStartupWindow(nowMs) || activeSource == SOURCE_NONE || coldBootReclaimRearmed) {
+            return false;
+        }
+        if (isDriverPickedBt(activeSource)) {
+            return false;
+        }
+        coldBootReclaimRearmed = true;
+        reclaimPending = true;
+        return true;
     }
 
     public synchronized void noteBtFocusPreempted() {
@@ -314,6 +366,8 @@ public final class FocusPolicy {
         connectingUntil = 0L;
         connectStartedAt = 0L;
         connectWindowUntil = 0L;
+        coldBootWindow = false;
+        coldBootReclaimRearmed = false;
         reclaimPending = false;
         cameraDeferring = false;
         sawProjectionForeground = false;

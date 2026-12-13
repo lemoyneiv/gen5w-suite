@@ -206,6 +206,38 @@ public final class FocusPolicyTest {
                         && p.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 50_400L)
                                 == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
 
+        // 9. Cold-boot delayed BOOT_COMPLETED hijack (e.g. AA connected & reached Mode 116 at 28 s,
+        //    then mediagate BTAudioStatusReceiver wakes at 52 s (+24 s), switches ModeManager to 54,
+        //    and MusicService requests focus + self-launches MusicActivityNew):
+        FocusPolicy cb = new FocusPolicy();
+        check("cold-boot catchup arms 35 s window",
+                cb.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 28_000L, true));
+        cb.observeMode(FocusPolicy.MODE_ANDROID_AUTO);
+        check("initial reclaimPending cleared once AA is already in foreground (Mode 116)",
+                !cb.hasPendingReclaim());
+        check("cold-boot window still blocks delayed BTAudioStatusReceiver focus hijack at +24 s",
+                cb.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 52_000L));
+        check("cold-boot window still suppresses MusicService self-launch of MusicActivityNew at +24 s",
+                cb.shouldBlockBtActivityLaunch(FocusPolicy.PKG_BTAUDIO, 52_000L));
+        check("armColdBootHijackReclaim re-arms one-shot reclaim to snap Mode 54 back to 116",
+                cb.armColdBootHijackReclaim(52_000L) && cb.hasPendingReclaim());
+        check("armColdBootHijackReclaim is strictly one-shot per session",
+                !cb.armColdBootHijackReclaim(52_100L));
+        check("re-armed cold-boot reclaim restores Android Auto from Mode 54",
+                cb.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, "com.daudio.app.launcher", 52_250L)
+                        == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
+        check("after 35 s cold-boot window expires, Bluetooth Audio is allowed normally",
+                !cb.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 28_000L + FocusPolicy.COLD_BOOT_CONNECT_WINDOW_MS));
+
+        // 9b. Cross-process :Activity -> MusicService driver_bt override during cold-boot window:
+        FocusPolicy cbDriver = new FocusPolicy();
+        cbDriver.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 10_000L, true);
+        cbDriver.observeMode(FocusPolicy.MODE_ANDROID_AUTO);
+        check("cross-process driver_bt sync immediately ends 35 s cold-boot window in MusicService",
+                !cbDriver.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "driver_bt", 18_000L, false)
+                        && !cbDriver.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 18_050L)
+                        && !cbDriver.armColdBootHijackReclaim(18_050L));
+
         System.out.println("ok    FocusPolicy: " + passed + " checks (no car access)");
     }
 }
