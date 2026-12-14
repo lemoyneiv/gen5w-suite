@@ -292,13 +292,13 @@ rm -f "$USB/HMGAPI/RESET_SETTINGS"
 # Verify full-suite HMG-API 2.0 ProgressActivity file & launch behavior, plus fast incremental skip logic
 pv() { while IFS="=" read -r k v; do [ "$k" = "$1" ] && { echo "$v"; return; }; done < "$R/data/hmgapi/public/progress"; }
 check "ProgressActivity completed at step 12 of 12 with owner restart" \
-    "done|12|12|owner|Gen5W Suite v1.1.39 installed" \
+    "done|12|12|owner|Gen5W Suite v1.1.40 installed" \
     "$(pv state)|$(pv step)|$(pv steps)|$(pv restart)|$(pv title)"
 has "launched hmgapi.app/.ProgressActivity in Park" "am start -n hmgapi.app/.ProgressActivity" "$(cat "$T/events.log")"
 check "wrote both suite-install.log and install.log on USB" "yes" \
     "$([ -s "$USB/HMGAPI/suite-install.log" ] && [ -s "$USB/HMGAPI/install.log" ] && echo yes || echo no)"
 
-# Populate CORE_STAMP, MOD_STAMPS, map-check.json, and settings/allow/* to simulate an installed v1.1.39 unit,
+# Populate CORE_STAMP, MOD_STAMPS, map-check.json, and settings/allow/* to simulate an installed v1.1.40 unit,
 # then mutate ONLY wireless-carplay-aa's stamp so 1 mod updates while Core + 6 unchanged mods + verify-map + allow are skipped!
 mkdir -p "$R/system/lib" "$R/system/framework" "$R/data/hmgapi/state" "$R/data/hmgapi/settings/allow"
 for f in "$R/system/bin/lpatch" "$R/system/bin/app_process" "$R/system/lib/libhmgapi_hook.so" "$R/system/framework/hmgapi-hook.jar"; do
