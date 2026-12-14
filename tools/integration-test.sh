@@ -148,8 +148,10 @@ do
     check "$P: eq-engine authors" "alexkozler, lemoyneiv" "$(mod_authors eq-engine)"
     check "$P: HMGAPI/FORCE absent on USB stick" "no" \
         "$([ -e "$UPDATES_DIR/../FORCE" ] && echo yes || echo no)"
-    check "$P: wireless-carplay-aa version 2.2.16" "2.2.16" \
+    check "$P: wireless-carplay-aa version 2.2.17" "2.2.17" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    check "$P: wireless-carplay-aa canonical 2.0 hook points (reportLocation + zero gpm.* aliases)" "change:0" \
+        "$(python3 -c 'import json,sys; pts=json.load(open(sys.argv[1]))["hooks"]["points"]; print("%s:%d" % (pts.get("androidauto.SensorSource.reportLocation"), sum(1 for k in pts if k.startswith("gpm.") or k.startswith("dipo."))))' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     check "$P: wireless-carplay-aa tbt_center_lanes setting (default=False, apply=live)" "False:live" \
         "$(python3 -c 'import json,sys; s={x["key"]:x for x in json.load(open(sys.argv[1]))["settings"]}["tbt_center_lanes"]; print("%s:%s" % (s["default"], s["apply"]))' "$R/data/hmgapi/mods/wireless-carplay-aa/settings.json")"
     check "$P: adb version 1.0.1" "1.0.1" \
@@ -186,7 +188,7 @@ do
     # Apply across ALL mods in a single transaction
     eng apply --gear-unknown-ok
     check "$P: single atomic apply succeeds" 0 "$rc"
-    has "$P: wireless-carplay-aa hooks NavigationCluster trap-frame points" "framework.navigation_cluster.update_tbt_trap_info_new" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    has "$P: wireless-carplay-aa hooks NavigationCluster trap-frame points" "framework.NavigationCluster.updateTbtTrapInfoNew" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     has "$P: wireless-carplay-aa hooks canonical framework.Activity.startActivityForResult" "framework.Activity.startActivityForResult" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     has "$P: wireless-carplay-aa declares FocusGuard AudioManager & Activity lifecycle points" "framework.AudioManager.requestAudioFocusForMode" "$(cat "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     has "$P: wireless-carplay-aa car_events published in state/events.txt" "wireless-carplay-aa parked" "$(cat "$R/data/hmgapi/state/events.txt")"

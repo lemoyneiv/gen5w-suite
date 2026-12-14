@@ -226,7 +226,7 @@ DIPO_PICTURE_BLOCK = """    static Handler pictureHandler;
 
 
 def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
-    print("== Preparing wireless-carplay-aa 2.2.16 (on lemoyneiv/hmgapi-wireless-cp-aa)")
+    print("== Preparing wireless-carplay-aa 2.2.17 (on lemoyneiv/hmgapi-wireless-cp-aa)")
 
     # Verify Watchdog was never introduced anywhere
     assert not (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Watchdog.java").exists()
@@ -248,7 +248,7 @@ def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
     # Update mod.json (preserve system matrix, wifi.projection, trap-frame & AA compass hooks, CarPlay identity, and conflicts)
     mod_path = repo / "wireless-carplay-aa/mod.json"
     mod = json.loads(mod_path.read_text(encoding="utf-8"))
-    mod["version"] = "2.2.16"
+    mod["version"] = "2.2.17"
     mod["hmgapi"] = ">=1.1.1"
     assert mod.get("wifi") == {"projection": True}, f"Expected wifi.projection in mod.json, got {mod.get('wifi')}"
     assert "libiap2session.so" in mod["hooks"]["native"], "Expected CarPlay identity recipe in mod.json"
@@ -279,6 +279,7 @@ def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
     pts["framework.Activity.onPause"] = "observe"
     pts["framework.Activity.onNewIntent"] = "observe"
     pts["framework.Activity.onResume"] = "observe"
+    pts["androidauto.SensorSource.reportLocation"] = "change"
     pts["dipo.carplay.decode_failure"] = "observe"
     pts["dipo.carplay.screen_timeout"] = "observe"
     pts["gpm.receiver_service.disconnected"] = "observe"
@@ -743,6 +744,51 @@ public final class ParkSession {
                     "projection_focus=false & bridge=false disables FocusGuard/ParkSession and leaves DiPO off when all DiPO parts are off");""",
             "AaSupportTest FocusGuard+ParkSession assertions",
         )
+
+    # Canonicalize all legacy 1.x hook-point aliases to HMG-API 2.0 names across mod.json, src, and host tests
+    aliases_file = hmgapi_dir / "core/hookpoints-aliases.json"
+    if aliases_file.is_file():
+        aliases = json.loads(aliases_file.read_text(encoding="utf-8"))
+
+        wtxt = wireless_java.read_text(encoding="utf-8")
+        if 'HELPER + ".' in wtxt:
+            wtxt = wtxt.replace('HELPER + ".', '"btsettings.projection_helper.')
+        nav_java = mod_wireless_dir / "NaviBridge.java"
+        ntxt = nav_java.read_text(encoding="utf-8").replace(
+            '"framework.navigation_cluster."', '"framework.NavigationCluster."'
+        )
+        nav_prefix_old = "framework.navigation_cluster."
+        nav_prefix_new = "framework.NavigationCluster."
+        for old_id, new_id in sorted(aliases.items(), key=lambda kv: len(kv[0]), reverse=True):
+            if old_id.startswith(nav_prefix_old) and new_id.startswith(nav_prefix_new):
+                old_suf = f'"{old_id[len(nav_prefix_old):]}"'
+                new_suf = f'"{new_id[len(nav_prefix_new):]}"'
+                wtxt = wtxt.replace(old_suf, new_suf)
+                ntxt = ntxt.replace(old_suf, new_suf)
+        wireless_java.write_text(wtxt, encoding="utf-8")
+        nav_java.write_text(ntxt, encoding="utf-8")
+
+        rank = {"observe": 1, "change": 2, "replace": 3}
+        mod_now = json.loads(mod_path.read_text(encoding="utf-8"))
+        canon_pts = {}
+        for k, v in mod_now["hooks"]["points"].items():
+            ck = aliases.get(k, k)
+            if ck not in canon_pts or rank.get(v, 0) > rank.get(canon_pts[ck], 0):
+                canon_pts[ck] = v
+        mod_now["hooks"]["points"] = canon_pts
+        write_json(mod_path, mod_now)
+
+        ordered_aliases = sorted(aliases.items(), key=lambda kv: len(kv[0]), reverse=True)
+        for root_sub in ("wireless-carplay-aa/src", "wireless-carplay-aa/tools"):
+            for jfile in sorted((repo / root_sub).rglob("*.java")):
+                jtxt = jfile.read_text(encoding="utf-8")
+                updated = jtxt
+                for old_id, new_id in ordered_aliases:
+                    q_old = f'"{old_id}"'
+                    if q_old in updated:
+                        updated = updated.replace(q_old, f'"{new_id}"')
+                if updated != jtxt:
+                    jfile.write_text(updated, encoding="utf-8")
 
 
 def _adapt_engine_test_for_standalone_wireless(test_path: Path) -> None:
