@@ -2,7 +2,7 @@
 # Gen5W Suite Unified One-Tap Installer (executed by NEMESIS USB Handler as root).
 #
 # 1. Uninstalls legacy/competing standalone NEMESIS packages if installed.
-# 2. Installs or updates HMG-API Core 2.0.0-alpha.7 incrementally (skipping reinstall when
+# 2. Installs or updates HMG-API Core 2.0.0-alpha.8 incrementally (skipping reinstall when
 #    HMGAPI/CORE_STAMP and on-unit binaries already match), driving HMG-API 2.0's full-screen
 #    ProgressActivity across the entire 12-step suite installation without premature reboot prompts.
 # 3. Verifies/enables the car's hook map (260507 + 260903) and pre-grants owner permissions
@@ -25,8 +25,8 @@ esac
 cd "$USB" || exit 1
 USB=$PWD
 
-SUITE_VER="1.1.38"
-CORE_VER="2.0.0-alpha.7"
+SUITE_VER="1.1.39"
+CORE_VER="2.0.0-alpha.8"
 SUITE_STEPS=12
 SUITE_PID=$$
 SUITE_TITLE="Installing Gen5W Suite v${SUITE_VER}"
@@ -279,7 +279,7 @@ if [ "$(getprop sys.boot_completed)" = 1 ]; then
 fi
 rm -rf /data/local/coldstart-heat /data/leafia /data/evergreen >/dev/null 2>&1
 
-# 2. Install or update HMG-API Core 2.0.0-alpha.7 via NEMESIS (or skip when verified up to date)
+# 2. Install or update HMG-API Core 2.0.0-alpha.8 via NEMESIS (or skip when verified up to date)
 core_up_to_date() {
     local k v want_ver="" ok_stamp=0
     [ ! -f "$USB/HMGAPI/FORCE_REINSTALL" ] && [ ! -f "$USB/HMGAPI/RESET_SETTINGS" ] || return 1

@@ -586,7 +586,7 @@ def patch_boot_sh(repo: Path) -> None:
         '[ -z "$EQE_TEST_ROOT" ] && [ -x /system/bin/mount ] && MOUNT=/system/bin/mount\n'
         'RAM=/dev/eqengine\n'
         'CAP_MAX=${EQE_CAP_MAX:-45}\n'
-        'RESUME_DELAY=${EQE_RESUME_DELAY:-10}\n'
+        'RESUME_DELAY=${EQE_RESUME_DELAY:-0}\n'
         'HMGAPID_BIN=${EQE_HMGAPID:-}\n'
         'NEED_MOD_SYNC=0\n'
         '_inst_st=""\n'
@@ -835,10 +835,14 @@ def patch_boot_sh(repo: Path) -> None:
         'EOF_VEH\n'
         '        fi\n'
         '        case "$_vp" in\n'
-        '            delay_mode|adm|preparing_off|off) return 0 ;;\n'
+        '            adm|preparing_off|off) return 0 ;;\n'
         '            on|logic_on|system_ready) return 1 ;;\n'
+        '            delay_mode)\n'
+        '                [ -f ${EQE_TEST_ROOT:-}/dev/.hmgapi-proj-faststart ] && return 1\n'
+        '                return 0 ;;\n'
         '        esac\n'
         '    fi\n'
+        '    [ -f ${EQE_TEST_ROOT:-}/dev/.hmgapi-proj-faststart ] && return 1\n'
         '    pcm_running && return 1\n'
         '    [ -n "$HMGAPID_BIN" ] || return 1\n'
         '    if [ "${EQE_EARLY_BOOT_GUARD:-1}" = 1 ] && [ "$(up)" -lt 25 ]; then\n'
@@ -1659,10 +1663,10 @@ read u r < "$SROOT/proc/uptime"; u=\\${u%%.*}; echo "\\$((u + \\$1)).00 2.00" > 
 EOF
 chmod +x "$T/stubs/"*
 
-# 3a. Silent parked wake (power=delay_mode, even with doors.closed=0 and .hmgapi-proj-faststart present!):
-#     overlay mounted, but ZERO EqService, ZERO keeper, ZERO logcat while ign=0 and PCM idle!
-: > "$SROOT/dev/.hmgapi-proj-faststart"
-printf 'power delay_mode\\ndoors.closed 0\\n' > "$T/veh.txt"
+# 3a. Locked silent parked wake (power=delay_mode, no .hmgapi-proj-faststart):
+#     overlay mounted, but ZERO EqService, ZERO keeper, ZERO logcat while locked/idle!
+rm -f "$SROOT/dev/.hmgapi-proj-faststart"
+printf 'power delay_mode\\ndoors.closed 1\\n' > "$T/veh.txt"
 PATH="$T/stubs:/usr/bin:/bin" EQE_TEST_ROOT="$SROOT" EQE_PROC="$SROOT/proc" \\
     EQE_RAM_DIR="$SROOT/dev/eqengine" EQE_HMGAPID="$T/stubs/hmgapid" \\
     EQE_CAP_MAX=6 EQE_GOOD_AFTER=10 EQE_KEEP_CMD="$T/stubs/keeper" \\
@@ -1679,16 +1683,20 @@ has "boot.sh wrote version=0.8.5 in status" "version=0.8.5" "$(cat "$SROOT/data/
 check "silent parked wake did NOT start EqService" "no" "$(test -f "$T/am.log" && echo yes || echo no)"
 check "silent parked wake did NOT start 48 kHz keeper" "no" "$(test -f "$T/keeper.log" && echo yes || echo no)"
 check "silent parked wake did NOT start logcat" "no" "$(test -f "$T/logcat.log" && echo yes || echo no)"
-rm -f "$SROOT/dev/.hmgapi-proj-faststart"
 
-# 3b. Transition to power=on at uptime ~6s -> starts EqService & 48 kHz keeper immediately (no 12s runway delay)!
+# 3a2. Driver unlocks/opens door in delay_mode (.hmgapi-proj-faststart created by Driver Entry Grace):
+#      wakes EqService & 48 kHz keeper immediately so I2S_3 switches to 48 kHz in silence BEFORE Wireless AA plays!
 echo "6.00 2.00" > "$SROOT/proc/uptime"
-printf 'power on\\ndoors.closed 1\\n' > "$T/veh.txt"
+: > "$SROOT/dev/.hmgapi-proj-faststart"
+printf 'power delay_mode\\ndoors.closed 0\\n' > "$T/veh.txt"
 i=0
 while [ $i -lt 80 ] && ! grep -q "Android has started; starting the EQ service" "$SROOT/data/eqengine/state/events.log" 2>/dev/null; do
     /bin/sleep 0.03
     i=$((i + 1))
 done
+has "Driver Entry Grace woke EqService early before Wireless AA audio" "startservice -n com.eqengine.app/.EqService" "$(cat "$T/am.log")"
+has "Driver Entry Grace woke 48 kHz keeper early in silence" "keeper" "$(cat "$T/keeper.log")"
+rm -f "$SROOT/dev/.hmgapi-proj-faststart"
 check "no cold-boot runway deferral logged" "no" "$(grep -q 'deferring EqService' "$SROOT/data/eqengine/state/events.log" && echo yes || echo no)"
 has "EqService started immediately on power=on" "startservice -n com.eqengine.app/.EqService" "$(cat "$T/am.log")"
 has "48 kHz keeper started immediately on power=on" "keeper" "$(cat "$T/keeper.log")"

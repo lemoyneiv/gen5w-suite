@@ -238,6 +238,21 @@ public final class FocusPolicyTest {
                         && !cbDriver.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 18_050L)
                         && !cbDriver.armColdBootHijackReclaim(18_050L));
 
+        // 10. Warm-uptime (>75 s) connect after Driver Entry / quick-stop (e.g. sensor_source.init at 95.1 s,
+        //     AA foreground Mode 116 at 110.4 s, delayed phone AVRCP PLAYING yanks Mode 54 at 120.4 s (+25.3 s)):
+        FocusPolicy warm = new FocusPolicy();
+        check("warm-uptime connect with extendedStartup=true arms 35 s window",
+                warm.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 95_132L, true));
+        warm.observeMode(FocusPolicy.MODE_ANDROID_AUTO);
+        check("warm-uptime delayed AVRCP Mode 54 yank at +25.3 s is blocked and re-arms one-shot reclaim",
+                warm.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 120_441L)
+                        && warm.armColdBootHijackReclaim(120_441L)
+                        && warm.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, "com.daudio.app.launcher", 120_700L)
+                                == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
+        check("warm-uptime driver manual BT Audio tap still immediately cancels remaining 35 s window",
+                warm.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 125_000L)
+                        && !warm.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 125_050L));
+
         System.out.println("ok    FocusPolicy: " + passed + " checks (no car access)");
     }
 }

@@ -53,7 +53,7 @@ public final class FocusGuard {
     /** Held by HKMC_BtAudio (gid aid_bt_admin); paired with Intent.setPackage(PKG_BTAUDIO). */
     private static final String RECEIVER_PERM = "android.permission.BLUETOOTH_ADMIN";
     static final int MAX_CAMERA_RETRIES = 45;
-    private static final long BOOT_CATCHUP_UPTIME_MS = 75_000L;
+    private static final long BOOT_CATCHUP_UPTIME_MS = 180_000L;
     private static final long LOG_THROTTLE_MS = 2_000L;
 
     static final FocusPolicy POLICY = new FocusPolicy();
@@ -275,8 +275,11 @@ public final class FocusGuard {
                     if (!active(mod) || i == null) return;
                     int src = FocusPolicy.parseSource(i.getStringExtra("source"));
                     String state = i.getStringExtra("state");
-                    boolean coldBoot = "connected".equals(state) && SystemClock.uptimeMillis() < BOOT_CATCHUP_UPTIME_MS;
-                    boolean yieldNow = POLICY.onProjectionEvent(src, state, now(), coldBoot);
+                    // Every wireless projection connect (both cold boot and >75s pre-START Driver Entry /
+                    // quick-stop reconnects) arms the 35s post-connect window + one-shot Mode 54 hijack
+                    // reclaim against delayed phone AVRCP PLAYING / BTAudioStatusReceiver yanks.
+                    boolean extendedStartup = "connected".equals(state);
+                    boolean yieldNow = POLICY.onProjectionEvent(src, state, now(), extendedStartup);
                     if (yieldNow) {
                         yieldBtAudioFocus(mod);
                     }
