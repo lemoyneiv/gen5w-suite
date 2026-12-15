@@ -26,7 +26,7 @@ Mods that are unmodified upstream (`adb` and `egmp-aa-ev`) are bundled using the
 Assumes **NEMESIS (`>= 1.16`)** is already installed on the head unit:
 
 1. Format a USB flash drive as **FAT32** (MBR).
-2. Extract **`dist/gen5w-suite-v1.1.42-usb.zip`** directly to the **root** of the USB drive so `NEMESIS.data`, `NEMESIS.sh`, `packages/`, and `HMGAPI/` sit at the top level. *(Tip: You can also extract extra `*-hmgapi-usb.zip` packages such as `hmgapi-openlink` or `brake-indicator-gen5w` into `HMGAPI/updates/` on the same USB stick to install/update them automatically in the same single-reboot pass!)*
+2. Extract **`dist/gen5w-suite-v1.1.43-usb.zip`** directly to the **root** of the USB drive so `NEMESIS.data`, `NEMESIS.sh`, `packages/`, and `HMGAPI/` sit at the top level. *(Tip: You can also extract extra `*-hmgapi-usb.zip` packages such as `hmgapi-openlink` or `brake-indicator-gen5w` into `HMGAPI/updates/` on the same USB stick to install/update them automatically in the same single-reboot pass!)*
 3. With the car powered on (`READY` or Utility Mode, **in Park (`P`)**) and the infotainment booted, insert the USB stick into the data USB port.
 4. When NEMESIS asks to execute the USB item, tap **Yes** once and follow HMG-API 2.0's full-screen **12-step installation progress view** (`ProgressActivity` — fast incremental updates skip unchanged Core and suite mods automatically):
    - Automatically backs up any existing standalone **EQ Engine** presets (`/data/eqengine/settings/*`) and **Comfort** settings (`/data/nemesis/apps/comfort.gen5w/state/settings.json`), detects and uninstalls any old **Leafia** or **Evergreen** precursor packages/runtimes (`wireless.carplay.aa`, `carplay.wifi.audio`, `*leafia*`, `*evergreen*`, `/data/leafia/uninstall.sh`, `/data/evergreen/uninstall.sh`) plus conflicting standalone NEMESIS packages (`aa.dpi`, `aa.ev.model`, `coldstart.heat`, `comfort.gen5w`, `local.hkmc.factory82`, `wireless.projection`, `enhanced.projection`, `projection.tbt`, `adb.tcp`, `light.vibes`, `eqengine`, `ambient.sound`) and restores their stock backups first.
@@ -48,8 +48,8 @@ Assumes **NEMESIS (`>= 1.16`)** is already installed on the head unit:
 
 ### Other Generated USB Layouts
 
-- **`dist/gen5w-suite-v1.1.42-nemesis-store-usb.zip`**: Interactive NEMESIS `type=list` stick — opens **NEMESIS Manager → Package Store → USB** so packages can be inspected or installed one by one.
-- **`dist/gen5w-suite-v1.1.42-hmgapi-updates-usb.zip`**: Contains `HMGAPI/updates/*.hmgapi.zip` for updating individual mods from inside the **HMG-API** app.
+- **`dist/gen5w-suite-v1.1.43-nemesis-store-usb.zip`**: Interactive NEMESIS `type=list` stick — opens **NEMESIS Manager → Package Store → USB** so packages can be inspected or installed one by one.
+- **`dist/gen5w-suite-v1.1.43-hmgapi-updates-usb.zip`**: Contains `HMGAPI/updates/*.hmgapi.zip` for updating individual mods from inside the **HMG-API** app.
 
 ---
 
