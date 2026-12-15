@@ -25,7 +25,7 @@ esac
 cd "$USB" || exit 1
 USB=$PWD
 
-SUITE_VER="1.1.43"
+SUITE_VER="1.1.44"
 CORE_VER="2.0.0-alpha.8"
 SUITE_STEPS=12
 SUITE_PID=$$

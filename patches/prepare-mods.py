@@ -226,7 +226,7 @@ DIPO_PICTURE_BLOCK = """    static Handler pictureHandler;
 
 
 def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
-    print("== Preparing wireless-carplay-aa 2.2.17 (on lemoyneiv/hmgapi-wireless-cp-aa)")
+    print("== Preparing wireless-carplay-aa 2.2.18 (on lemoyneiv/hmgapi-wireless-cp-aa)")
 
     # Verify Watchdog was never introduced anywhere
     assert not (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Watchdog.java").exists()
@@ -249,7 +249,7 @@ def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
     # Update mod.json (preserve system matrix, wifi.projection, trap-frame & AA compass hooks, CarPlay identity, and conflicts)
     mod_path = repo / "wireless-carplay-aa/mod.json"
     mod = json.loads(mod_path.read_text(encoding="utf-8"))
-    mod["version"] = "2.2.17"
+    mod["version"] = "2.2.18"
     mod["hmgapi"] = ">=2.0.0"
     assert mod.get("wifi") == {"projection": True}, f"Expected wifi.projection in mod.json, got {mod.get('wifi')}"
     assert "libiap2session.so" in mod["hooks"]["native"], "Expected CarPlay identity recipe in mod.json"

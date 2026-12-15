@@ -148,10 +148,12 @@ do
     check "$P: eq-engine authors" "alexkozler, lemoyneiv" "$(mod_authors eq-engine)"
     check "$P: HMGAPI/FORCE absent on USB stick" "no" \
         "$([ -e "$UPDATES_DIR/../FORCE" ] && echo yes || echo no)"
-    check "$P: wireless-carplay-aa version 2.2.17" "2.2.17" \
+    check "$P: wireless-carplay-aa version 2.2.18" "2.2.18" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
-    check "$P: wireless-carplay-aa canonical 2.0 hook points (reportLocation + zero gpm.* aliases)" "change:0" \
-        "$(python3 -c 'import json,sys; pts=json.load(open(sys.argv[1]))["hooks"]["points"]; print("%s:%d" % (pts.get("androidauto.SensorSource.reportLocation"), sum(1 for k in pts if k.startswith("gpm.") or k.startswith("dipo."))))' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    check "$P: wireless-carplay-aa canonical 2.0 hook points (reportLocation + optional updateBlueLightInfo + zero gpm.* aliases)" "change:change:True:0" \
+        "$(python3 -c 'import json,sys; pts=json.load(open(sys.argv[1]))["hooks"]["points"]; bl=pts.get("framework.MicomClusterService.updateBlueLightInfo") or {}; print("%s:%s:%s:%d" % (pts.get("androidauto.SensorSource.reportLocation"), bl.get("mode"), bl.get("optional"), sum(1 for k in pts if k.startswith("gpm.") or k.startswith("dipo."))))' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
+    check "$P: wireless-carplay-aa cluster_bluelight setting (default=True, apply=live)" "True:live" \
+        "$(python3 -c 'import json,sys; s={x["key"]:x for x in json.load(open(sys.argv[1]))["settings"]}["cluster_bluelight"]; print("%s:%s" % (s["default"], s["apply"]))' "$R/data/hmgapi/mods/wireless-carplay-aa/settings.json")"
     check "$P: wireless-carplay-aa tbt_center_lanes setting (default=False, apply=live)" "False:live" \
         "$(python3 -c 'import json,sys; s={x["key"]:x for x in json.load(open(sys.argv[1]))["settings"]}["tbt_center_lanes"]; print("%s:%s" % (s["default"], s["apply"]))' "$R/data/hmgapi/mods/wireless-carplay-aa/settings.json")"
     check "$P: adb version 1.0.1" "1.0.1" \

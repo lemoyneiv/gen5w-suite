@@ -14,7 +14,7 @@ set -e
 umask 022
 cd "$(dirname "$0")"
 SUITE_ROOT=$PWD
-SUITE_VER=1.1.43
+SUITE_VER=1.1.44
 
 if [ $# -gt 0 ]; then
     echo "usage: $0" >&2
@@ -57,9 +57,21 @@ if [ ! -e "$HOME/.hmgapi" ] && [ "$KEY_DIR" != "$HOME/.hmgapi" ]; then
 fi
 
 CORE_APP_KEY="$KEY_DIR/hmgapi-core-app.p12"
-if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "2.0.0-alpha.8" ] || [ ! -f "$HMGAPI/out/dist/hmgapi-2.0.0-alpha.8-nemesis-package.zip" ]; then
-    echo "== Building HMG-API Core 2.0.0-alpha.8 & Mod SDK =="
-    (cd "$HMGAPI" && HMGAPI_KEY="$CORE_APP_KEY" ./build.sh && ./build.sh sdk && sh tools/mkinstallers.sh)
+HMGAPI_HEAD_SHORT=$(git -C "$HMGAPI" rev-parse --short=8 HEAD 2>/dev/null || echo "")
+if [ ! -f "$HMGAPI/out/sdk/VERSION" ] || \
+   [ "$(cat "$HMGAPI/out/sdk/VERSION" 2>/dev/null)" != "2.0.0-alpha.8" ] || \
+   [ ! -f "$HMGAPI/out/dist/hmgapi-2.0.0-alpha.8-nemesis-package.zip" ] || \
+   [ ! -f "$HMGAPI/out/payload/BUILD" ] || \
+   { [ -n "$HMGAPI_HEAD_SHORT" ] && ! grep -q "$HMGAPI_HEAD_SHORT" "$HMGAPI/out/payload/BUILD" 2>/dev/null; }; then
+    echo "== Building HMG-API Core 2.0.0-alpha.8 ($HMGAPI_HEAD_SHORT) & Mod SDK =="
+    (
+        cd "$HMGAPI"
+        HMGAPI_KEY="$CORE_APP_KEY" ./build.sh
+        ./build.sh sdk
+        HMGAPI_KEY="$CORE_APP_KEY" sh tools/mkinstallers.sh
+        rm -rf out/sdk && mkdir -p out/sdk
+        unzip -q out/dist/hmgapi-mod-sdk-2.0.0-alpha.8.zip -d out/sdk
+    )
 fi
 HMGAPI_SDK=${HMGAPI_SDK:-$HMGAPI/out/sdk}
 export HMGAPI_SDK
@@ -236,7 +248,7 @@ python3 "$SUITE_ROOT/patches/prepare-mods.py" --work-dir "$WORK_SRC" --hmgapi "$
 
 echo ""
 echo "=================================================================="
-echo " STEP 2: Building, Testing & Signing wireless-carplay-aa 2.2.17"
+echo " STEP 2: Building, Testing & Signing wireless-carplay-aa 2.2.18"
 echo "=================================================================="
 (
     cd "$WORK_SRC/hmgapi-wireless-cp-aa"
@@ -251,8 +263,8 @@ echo "=================================================================="
     echo "$out"
     z=$(echo "$out" | tail -1)
     sh "$HMGAPI_SDK/bin/mknemesismod.sh" "$z"
-    cp "$z" "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.17.hmgapi.zip"
-    cp out/dist/wireless-carplay-aa-2.2.17-nemesis-package.zip "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.17-nemesis-package.zip"
+    cp "$z" "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.18.hmgapi.zip"
+    cp out/dist/wireless-carplay-aa-2.2.18-nemesis-package.zip "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.18-nemesis-package.zip"
     mkdir -p out/staged/wireless-carplay-aa
     unzip -q "$z" -d out/staged/wireless-carplay-aa
 )
@@ -399,7 +411,7 @@ mkdir -p "$STAGE_EXEC/packages" "$STAGE_EXEC/HMGAPI/updates" \
 
 # Populate ordered HMGAPI/updates/*.hmgapi.zip (no HMGAPI/FORCE: stock.txt + LivePatch guards stay enforced)
 for d in "$STAGE_EXEC" "$STAGE_LIST" "$STAGE_UPD"; do
-    cp "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.17.hmgapi.zip" "$d/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip"
+    cp "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.18.hmgapi.zip" "$d/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/adb-v${ADB_VER}.hmgapi.zip"            "$d/HMGAPI/updates/02-adb.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0.hmgapi.zip"              "$d/HMGAPI/updates/03-aa-dpi.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/egmp-aa-ev-v${EGMP_VER}.hmgapi.zip"    "$d/HMGAPI/updates/04-egmp-aa-ev.hmgapi.zip"
@@ -411,7 +423,7 @@ done
 # Populate NEMESIS packages/ folder for both NEMESIS sticks
 for d in "$STAGE_EXEC" "$STAGE_LIST"; do
     cp "$CORE_NEM_PKG"                                                         "$d/packages/hmgapi.zip"
-    cp "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.17-nemesis-package.zip" "$d/packages/hmgapi.wireless-carplay-aa.zip"
+    cp "$SUITE_ROOT/dist/mods/wireless-carplay-aa-v2.2.18-nemesis-package.zip" "$d/packages/hmgapi.wireless-carplay-aa.zip"
     cp "$SUITE_ROOT/dist/mods/adb-v${ADB_VER}-nemesis-package.zip"            "$d/packages/hmgapi.adb.zip"
     cp "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0-nemesis-package.zip"              "$d/packages/hmgapi.aa-dpi.zip"
     cp "$SUITE_ROOT/dist/mods/egmp-aa-ev-v${EGMP_VER}-nemesis-package.zip"    "$d/packages/hmgapi.egmp-aa-ev.zip"
@@ -467,7 +479,7 @@ published=${TODAY}
 
 [package.1]
 path=packages/hmgapi.wireless-carplay-aa.zip
-name=Wireless CarPlay + Android Auto (2.2.17)
+name=Wireless CarPlay + Android Auto (2.2.18)
 short-desc=Wireless CP/AA, AA car compass, AR HUD/cluster intersections, BT focus & freeze fixes
 published=${TODAY}
 
