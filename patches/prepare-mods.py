@@ -226,7 +226,7 @@ DIPO_PICTURE_BLOCK = """    static Handler pictureHandler;
 
 
 def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
-    print("== Preparing wireless-carplay-aa 2.2.18 (on lemoyneiv/hmgapi-wireless-cp-aa)")
+    print("== Preparing wireless-carplay-aa 2.2.20 (on lemoyneiv/hmgapi-wireless-cp-aa)")
 
     # Verify Watchdog was never introduced anywhere
     assert not (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Watchdog.java").exists()
@@ -249,7 +249,7 @@ def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
     # Update mod.json (preserve system matrix, wifi.projection, trap-frame & AA compass hooks, CarPlay identity, and conflicts)
     mod_path = repo / "wireless-carplay-aa/mod.json"
     mod = json.loads(mod_path.read_text(encoding="utf-8"))
-    mod["version"] = "2.2.18"
+    mod["version"] = "2.2.20"
     mod["hmgapi"] = ">=2.0.0"
     assert mod.get("wifi") == {"projection": True}, f"Expected wifi.projection in mod.json, got {mod.get('wifi')}"
     assert "libiap2session.so" in mod["hooks"]["native"], "Expected CarPlay identity recipe in mod.json"
@@ -598,16 +598,24 @@ def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
     focus_test_sh = repo / "wireless-carplay-aa/tools/focus/test.sh"
     focus_test_sh.write_text(
         """#!/bin/sh
-# Host test of FocusPolicy: startup/connect focus arbitration, mid-session driver
-# selection and passenger Bluetooth streaming freedom, radio preservation, and
-# PGS + explicit camera package deferral.
+# Host test of FocusPolicy and ParkSessionPolicy: startup/connect focus arbitration,
+# mid-session driver selection and passenger Bluetooth streaming freedom, radio
+# preservation, PGS + explicit camera package deferral, and SoftAP+BT-ready
+# wireless Android Auto cold-boot / post-park reconnect policy.
 set -e
 cd "$(dirname "$0")"
+if [ -z "${ANDROID_JAR:-}" ]; then
+    ANDROID_JAR=$(find "${ANDROID_HOME:-/opt/android-sdk}/platforms" /usr/lib/android-sdk/platforms /home/antigravity -maxdepth 4 -name android.jar 2>/dev/null | sort | tail -1)
+fi
+SDK_DIR="${HMGAPI_SDK:-/home/antigravity/lemoyneiv/HMG-API/out/sdk}"
+DEPS="$ANDROID_JAR:$SDK_DIR/lib/hmgapi-runtime.jar:$SDK_DIR/lib/hmgapi-runtime-stubs.jar"
 CP=$(mktemp -d); trap 'rm -rf "$CP"' EXIT
-javac --release 8 -Xlint:-options -nowarn -d "$CP" \\
+javac --release 8 -Xlint:-options -nowarn -cp "$DEPS" -d "$CP" \\
     $(find test -name '*.java') \\
-    ../../src/hmgapi/mods/wireless/FocusPolicy.java
-java -cp "$CP" hmgapi.mods.wireless.FocusPolicyTest
+    ../../src/hmgapi/mods/wireless/FocusPolicy.java \\
+    ../../src/hmgapi/mods/wireless/FocusGuard.java \\
+    ../../src/hmgapi/mods/wireless/ParkSession.java
+java -cp "$CP:$DEPS" hmgapi.mods.wireless.FocusPolicyTest
 """,
         encoding="utf-8",
     )

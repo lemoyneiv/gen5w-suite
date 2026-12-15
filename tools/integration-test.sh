@@ -148,7 +148,7 @@ do
     check "$P: eq-engine authors" "alexkozler, lemoyneiv" "$(mod_authors eq-engine)"
     check "$P: HMGAPI/FORCE absent on USB stick" "no" \
         "$([ -e "$UPDATES_DIR/../FORCE" ] && echo yes || echo no)"
-    check "$P: wireless-carplay-aa version 2.2.18" "2.2.18" \
+    check "$P: wireless-carplay-aa version 2.2.20" "2.2.20" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"
     check "$P: wireless-carplay-aa canonical 2.0 hook points (reportLocation + optional updateBlueLightInfo + zero gpm.* aliases)" "change:change:True:0" \
         "$(python3 -c 'import json,sys; pts=json.load(open(sys.argv[1]))["hooks"]["points"]; bl=pts.get("framework.MicomClusterService.updateBlueLightInfo") or {}; print("%s:%s:%s:%d" % (pts.get("androidauto.SensorSource.reportLocation"), bl.get("mode"), bl.get("optional"), sum(1 for k in pts if k.startswith("gpm.") or k.startswith("dipo."))))' "$R/data/hmgapi/mods/wireless-carplay-aa/mod.json")"

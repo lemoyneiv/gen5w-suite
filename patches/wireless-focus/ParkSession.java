@@ -8,10 +8,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.IBinder;
+import android.os.ParcelUuid;
 import android.os.SystemClock;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -35,13 +37,18 @@ import hmgapi.hook.Points;
  *    OpenLink Dark Standby holds {@code wlan0}.
  *  - Waits until BOTH Connectivity SoftAP ({@code WIFI_AP_STATE_ENABLED == 13})
  *    and Bluetooth ({@code STATE_ON == 12}) are ready before nudging
- *    {@code connectWirelessSession} or {@code restartBonjour}.
+ *    {@code connectWirelessSession} or {@code restartBonjour}, including a
+ *    one-shot cold-boot fallback if Bluetooth connected while SoftAP was still
+ *    coming up.
  */
 public final class ParkSession {
     private ParkSession() {}
 
     public static final int WIFI_AP_STATE_ENABLED = 13;
     public static final int BT_STATE_ON = 12;
+    public static final int APPLE_VENDOR_ID = 76;
+    public static final String UUID_APPLE_IAP = "00000000-deca-fade-deca-deafdecacaff";
+    public static final String UUID_CARPLAY_WIRELESS = "2d8d2466-e14d-451c-88bc-7301abea291a";
     public static final long LEASE_FRESHNESS_MS = 30_000L;
     public static final long PROJECTION_RESUME_LEASE_MS = 45_000L;
 
@@ -63,6 +70,8 @@ public final class ParkSession {
     private static volatile Object sPpManager;
     private static volatile Object sGpmManager;
     private static volatile boolean sGpmManagerTried;
+    private static volatile Method sGetVendor;
+    private static volatile boolean sVendorResolved;
 
     public static void gpm(final ModContext mod, final LoadedApp app) {
         final ClassLoader cl = app.classLoader;
@@ -117,6 +126,10 @@ public final class ParkSession {
             protected void beforeHookedMethod(Param p) {
                 if (!sInSelfConnect) {
                     cancelGpmPending();
+                    Context ctx = sGalService instanceof Context ? (Context) sGalService : app.context;
+                    if (readWifiApState(ctx) == WIFI_AP_STATE_ENABLED && readBtState() == BT_STATE_ON) {
+                        GPM_POLICY.onExternalConnectWhileApReady();
+                    }
                 }
             }
         });
@@ -363,14 +376,21 @@ public final class ParkSession {
         if (candidate.isEmpty() && resumeMode == FocusPolicy.MODE_ANDROID_AUTO) {
             candidate = resumeAddr;
         }
+        String coldBootCandidate = "";
+        if (candidate.isEmpty() && apState == WIFI_AP_STATE_ENABLED && btState == BT_STATE_ON && !hold) {
+            coldBootCandidate = resolveColdBootConnectedAaCandidate();
+            candidate = coldBootCandidate;
+        }
+        final boolean isColdBootFallback = !coldBootCandidate.isEmpty();
         boolean btLinkUp = !candidate.isEmpty() && isTargetBtDeviceConnected(candidate);
         final String target = GPM_POLICY.selectAaReconnectTarget(
-                apState, btState, hold, resumeMode, resumeAddr, aclAddrOrNull, btLinkUp, now);
+                apState, btState, hold, resumeMode, resumeAddr, coldBootCandidate, aclAddrOrNull, btLinkUp, now);
         if (target.isEmpty() || !isBondedOrUnknown(target)) {
             return;
         }
 
-        long connectDelayMs = (aclAddrOrNull != null && !aclAddrOrNull.isEmpty()) ? 3200L : 2400L;
+        long connectDelayMs = isColdBootFallback ? 3500L
+                : ((aclAddrOrNull != null && !aclAddrOrNull.isEmpty()) ? 3200L : 2400L);
         FocusGuard.mainHandler().removeCallbacksAndMessages(GPM_CONNECT_TOKEN);
         Runnable connectRun = new Runnable() {
             @Override
@@ -384,17 +404,21 @@ public final class ParkSession {
                     return;
                 }
                 if (isPhoneCallActive(ctx)) {
+                    if (isColdBootFallback) GPM_POLICY.releaseColdBootNudgeIfUnconnected();
                     scheduleGpmCheck(mod, cl, ctx, 4000L, target);
                     return;
                 }
                 long t = SystemClock.elapsedRealtime();
                 if (isHomeWifiOrParkedLeaseActiveOnDevice(t, readSysProp("init.svc.wpa_supplicant", ""))) {
+                    if (isColdBootFallback) GPM_POLICY.releaseColdBootNudgeIfUnconnected();
                     return;
                 }
                 if (readWifiApState(ctx) != WIFI_AP_STATE_ENABLED || readBtState() != BT_STATE_ON) {
+                    if (isColdBootFallback) GPM_POLICY.releaseColdBootNudgeIfUnconnected();
                     return;
                 }
                 if (!isTargetBtDeviceConnected(target)) {
+                    if (isColdBootFallback) GPM_POLICY.releaseColdBootNudgeIfUnconnected();
                     return;
                 }
                 try {
@@ -405,7 +429,9 @@ public final class ParkSession {
                     } finally {
                         sInSelfConnect = false;
                     }
-                    mod.log("park session: requested wireless Android Auto reconnect");
+                    mod.log(isColdBootFallback
+                            ? "park session: requested cold-boot SoftAP-ready wireless Android Auto connect"
+                            : "park session: requested wireless Android Auto reconnect");
                     scheduleGpmCheck(mod, cl, ctx, 6500L, null);
                 } catch (Throwable ex) {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
@@ -617,6 +643,114 @@ public final class ParkSession {
         }
     }
 
+    private static String resolveColdBootConnectedAaCandidate() {
+        String candidate = "";
+        Object pp = getPpManager();
+        if (pp != null) {
+            if (invokePpBoolean(pp, "isCarPlayRunning") || invokePpBoolean(pp, "isCarPlayWifiRunning")) {
+                return "";
+            }
+            String[] ppAddrs = {
+                invokePpString(pp, "getBtHfpConnectDevice"),
+                invokePpString(pp, "getConnectedDeviceBtAddress"),
+                invokePpString(pp, "getBtA2dp1ConnectDevice")
+            };
+            for (int i = 0; i < ppAddrs.length; i++) {
+                String m = normalizeBtMac(ppAddrs[i]);
+                if (!m.isEmpty()) {
+                    candidate = m;
+                    break;
+                }
+            }
+        }
+        if (candidate.isEmpty()) {
+            candidate = GPM_POLICY.singleAclConnectedPeer();
+        }
+        if (candidate.isEmpty() || !isBondedOrUnknown(candidate) || isAppleBluetoothDevice(candidate)) {
+            return "";
+        }
+        return candidate;
+    }
+
+    private static boolean isAppleBluetoothDevice(String normalizedMac) {
+        if (normalizedMac == null || normalizedMac.isEmpty()) return false;
+        try {
+            BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
+            if (bt == null) return false;
+            BluetoothDevice target = null;
+            try {
+                target = bt.getRemoteDevice(normalizedMac);
+            } catch (Throwable ignored) {}
+            if (target == null) {
+                Set<BluetoothDevice> bonded = bt.getBondedDevices();
+                if (bonded != null) {
+                    for (BluetoothDevice d : bonded) {
+                        if (d != null && normalizedMac.equals(normalizeBtMac(d.getAddress()))) {
+                            target = d;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (target == null) return false;
+            int vendor = -1;
+            try {
+                Method gv = sGetVendor;
+                if (gv == null && !sVendorResolved) {
+                    try {
+                        gv = BluetoothDevice.class.getMethod("getVendor");
+                        sGetVendor = gv;
+                    } catch (Throwable ignored) {
+                    } finally {
+                        sVendorResolved = true;
+                    }
+                }
+                if (gv != null) {
+                    Object v = gv.invoke(target);
+                    if (v instanceof Integer) vendor = ((Integer) v).intValue();
+                }
+            } catch (Throwable ignored) {}
+            String[] uuidStrs = null;
+            try {
+                ParcelUuid[] uuids = target.getUuids();
+                if (uuids != null && uuids.length > 0) {
+                    uuidStrs = new String[uuids.length];
+                    for (int i = 0; i < uuids.length; i++) {
+                        ParcelUuid u = uuids[i];
+                        uuidStrs[i] = (u != null && u.getUuid() != null) ? u.getUuid().toString() : null;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            String name = null;
+            try {
+                name = target.getName();
+            } catch (Throwable ignored) {}
+            return isAppleDeviceMetadata(vendor, uuidStrs, name);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isAppleDeviceMetadata(int vendorId, String[] uuidStrings, String deviceName) {
+        if (vendorId == APPLE_VENDOR_ID) return true;
+        if (uuidStrings != null) {
+            for (int i = 0; i < uuidStrings.length; i++) {
+                String u = uuidStrings[i];
+                if (u == null) continue;
+                if (UUID_APPLE_IAP.equalsIgnoreCase(u) || UUID_CARPLAY_WIRELESS.equalsIgnoreCase(u)) {
+                    return true;
+                }
+            }
+        }
+        if (deviceName != null) {
+            String lower = deviceName.toLowerCase(Locale.US);
+            if (lower.contains("iphone") || lower.contains("ipad")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String readSysProp(String key, String fallback) {
         try {
             return (String) Class.forName("android.os.SystemProperties")
@@ -760,6 +894,7 @@ public final class ParkSession {
         private boolean cpUp;
         private boolean hadWirelessCpThisBoot;
         private boolean parkedCycle;
+        private boolean coldBootNudgeUsed;
         private boolean needsBonjourRestart;
         private long lastBonjourRestartAtMs;
         private long lastAaConnectAtMs;
@@ -800,9 +935,29 @@ public final class ParkSession {
             return !m.isEmpty() && aclConnectedPeers.contains(m);
         }
 
+        public synchronized String singleAclConnectedPeer() {
+            if (aclConnectedPeers.size() != 1) return "";
+            for (String s : aclConnectedPeers) {
+                return s;
+            }
+            return "";
+        }
+
+        public synchronized void onExternalConnectWhileApReady() {
+            coldBootNudgeUsed = true;
+        }
+
+        public synchronized void releaseColdBootNudgeIfUnconnected() {
+            if (!aaUp && lastAaPhone.isEmpty()) {
+                coldBootNudgeUsed = false;
+                lastAaConnectAtMs = 0L;
+            }
+        }
+
         public synchronized void onAaConnected(String wirelessExplorerAddr) {
             noteAaPhone(wirelessExplorerAddr);
             aaUp = true;
+            coldBootNudgeUsed = true;
             parkedCycle = false;
             aaRetryCount = 0;
         }
@@ -814,6 +969,7 @@ public final class ParkSession {
 
         public synchronized void onCpStarted(int transport) {
             cpUp = true;
+            coldBootNudgeUsed = true;
             parkedCycle = false;
             needsBonjourRestart = false;
             if (transport == 1) {
@@ -873,16 +1029,47 @@ public final class ParkSession {
                 String aclConnectedAddr,
                 boolean targetBtConnected,
                 long nowMs) {
+            return selectAaReconnectTarget(
+                    apState, btState, homeOrParkedHold, resumeMode, resumeBtAddr,
+                    "", aclConnectedAddr, targetBtConnected, nowMs);
+        }
+
+        public synchronized String selectAaReconnectTarget(
+                int apState,
+                int btState,
+                boolean homeOrParkedHold,
+                int resumeMode,
+                String resumeBtAddr,
+                String coldBootFallbackAddr,
+                String aclConnectedAddr,
+                boolean targetBtConnected,
+                long nowMs) {
             if (aaUp || cpUp || homeOrParkedHold) return "";
             if (apState != WIFI_AP_STATE_ENABLED || btState != BT_STATE_ON) return "";
 
+            boolean usingColdBootFallback = false;
             String candidate = "";
             if (!lastAaPhone.isEmpty()) {
                 candidate = lastAaPhone;
             } else if (resumeMode == FocusPolicy.MODE_ANDROID_AUTO) {
                 candidate = normalizeBtMac(resumeBtAddr);
+            } else if (!coldBootNudgeUsed && !parkedCycle && !hadWirelessCpThisBoot) {
+                candidate = normalizeBtMac(coldBootFallbackAddr);
+                usingColdBootFallback = !candidate.isEmpty();
             }
             if (candidate.isEmpty()) return "";
+
+            if (usingColdBootFallback) {
+                if (!targetBtConnected && !aclConnectedPeers.contains(candidate)) {
+                    return "";
+                }
+                if (lastAaConnectAtMs > 0L && nowMs - lastAaConnectAtMs < AA_CONNECT_COOLDOWN_MS) {
+                    return "";
+                }
+                coldBootNudgeUsed = true;
+                lastAaConnectAtMs = Math.max(1L, nowMs);
+                return candidate;
+            }
 
             if (aclConnectedAddr != null && !aclConnectedAddr.isEmpty()) {
                 String acl = normalizeBtMac(aclConnectedAddr);

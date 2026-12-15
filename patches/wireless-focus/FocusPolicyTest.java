@@ -253,6 +253,55 @@ public final class FocusPolicyTest {
                 warm.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 125_000L)
                         && !warm.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 125_050L));
 
-        System.out.println("ok    FocusPolicy: " + passed + " checks (no car access)");
+        // 11. ParkSession cold-boot SoftAP-after-Bluetooth fallback (Drive 1 2026-12-15 06:41 repro):
+        check("Apple vendor ID 76 rejected as Apple device",
+                ParkSession.isAppleDeviceMetadata(ParkSession.APPLE_VENDOR_ID, null, "Phone"));
+        check("Apple Wireless CarPlay UUID rejected as Apple device",
+                ParkSession.isAppleDeviceMetadata(-1, new String[] { ParkSession.UUID_CARPLAY_WIRELESS }, "Device"));
+        check("iPhone device name rejected as Apple device",
+                ParkSession.isAppleDeviceMetadata(-1, null, "Sarah's iPhone"));
+        check("Android phone metadata accepted for AA cold-boot candidate",
+                !ParkSession.isAppleDeviceMetadata(15, new String[] { "0000110e-0000-1000-8000-00805f9b34fb" }, "Pixel 9 Pro"));
+
+        ParkSession.ParkSessionPolicy ps = new ParkSession.ParkSessionPolicy();
+        String pixelMac = "AA:BB:CC:11:22:33";
+        ps.onAclConnected(pixelMac);
+        check("single ACL peer exposed when one phone is connected",
+                pixelMac.equals(ps.singleAclConnectedPeer()));
+        ps.onAclConnected("AA:BB:CC:44:55:66");
+        check("singleAclConnectedPeer returns empty when two ACL peers are connected simultaneously",
+                "".equals(ps.singleAclConnectedPeer()));
+        ps.onAclDisconnected("AA:BB:CC:44:55:66");
+        check("singleAclConnectedPeer recovers once second peer disconnects",
+                pixelMac.equals(ps.singleAclConnectedPeer()));
+
+        // At +12s: phone BT connects while SoftAP is STILL down (apState=11 != 13): must NOT consume cold-boot nudge!
+        check("cold-boot BT connect while SoftAP is down waits without burning cold-boot nudge",
+                "".equals(ps.selectAaReconnectTarget(11, ParkSession.BT_STATE_ON, false,
+                        FocusPolicy.MODE_NONE, "", pixelMac, pixelMac, true, 12_000L)));
+
+        // At +22.2s: SoftAP reaches WIFI_AP_STATE_ENABLED (13) -> selects cold-boot Android phone ONCE!
+        check("cold-boot SoftAP reaching 13 after BT selects connected Android phone",
+                pixelMac.equals(ps.selectAaReconnectTarget(ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON,
+                        false, FocusPolicy.MODE_NONE, "", pixelMac, null, true, 22_200L)));
+        check("cold-boot fallback is strictly one-shot per boot once dispatched",
+                "".equals(ps.selectAaReconnectTarget(ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON,
+                        false, FocusPolicy.MODE_NONE, "", pixelMac, null, true, 30_000L)));
+
+        // If connectRun had to abort before sending because SoftAP blipped, releaseColdBootNudgeIfUnconnected restores it:
+        ps.releaseColdBootNudgeIfUnconnected();
+        check("released cold-boot reservation retries once SoftAP stabilizes again",
+                pixelMac.equals(ps.selectAaReconnectTarget(ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON,
+                        false, FocusPolicy.MODE_NONE, "", pixelMac, null, true, 35_000L)));
+
+        // Normal boot where stock WirelessPhoneProjectionService already called connectWirelessSession while SoftAP was 13:
+        ParkSession.ParkSessionPolicy psStock = new ParkSession.ParkSessionPolicy();
+        psStock.onAclConnected(pixelMac);
+        psStock.onExternalConnectWhileApReady();
+        check("stock connectWirelessSession while SoftAP is already up suppresses redundant cold-boot fallback",
+                "".equals(psStock.selectAaReconnectTarget(ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON,
+                        false, FocusPolicy.MODE_NONE, "", pixelMac, null, true, 15_000L)));
+
+        System.out.println("ok    FocusPolicy & ParkSessionPolicy: " + passed + " checks (no car access)");
     }
 }
