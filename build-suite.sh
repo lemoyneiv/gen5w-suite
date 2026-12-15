@@ -14,7 +14,7 @@ set -e
 umask 022
 cd "$(dirname "$0")"
 SUITE_ROOT=$PWD
-SUITE_VER=1.1.41
+SUITE_VER=1.1.42
 
 if [ $# -gt 0 ]; then
     echo "usage: $0" >&2
