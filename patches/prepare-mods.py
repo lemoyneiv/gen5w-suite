@@ -234,6 +234,7 @@ def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
     assert (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/NaviBridge.java").exists(), "Expected NaviBridge.java"
     assert (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/AaNavState.java").exists(), "Expected AaNavState.java"
     assert (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/AaCompass.java").exists(), "Expected AaCompass.java"
+    assert (repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/ClusterBluelight.java").exists(), "Expected ClusterBluelight.java"
 
     dipo_java = repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Dipo.java"
     bridge_java = repo / "wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Bridge.java"
@@ -249,7 +250,7 @@ def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
     mod_path = repo / "wireless-carplay-aa/mod.json"
     mod = json.loads(mod_path.read_text(encoding="utf-8"))
     mod["version"] = "2.2.17"
-    mod["hmgapi"] = ">=1.1.1"
+    mod["hmgapi"] = ">=2.0.0"
     assert mod.get("wifi") == {"projection": True}, f"Expected wifi.projection in mod.json, got {mod.get('wifi')}"
     assert "libiap2session.so" in mod["hooks"]["native"], "Expected CarPlay identity recipe in mod.json"
     assert "enhanced.projection" in mod.get("nemesis_conflicts", []), "Expected enhanced.projection in mod.json"
@@ -279,6 +280,8 @@ def patch_wireless(repo: Path, hmgapi_dir: Path) -> None:
     pts["framework.Activity.onPause"] = "observe"
     pts["framework.Activity.onNewIntent"] = "observe"
     pts["framework.Activity.onResume"] = "observe"
+    pts["framework.HkmcLoader.automotiveService"] = {"mode": "observe", "optional": True}
+    pts["framework.MicomClusterService.updateBlueLightInfo"] = {"mode": "change", "optional": True}
     pts["androidauto.SensorSource.reportLocation"] = "change"
     pts["dipo.carplay.decode_failure"] = "observe"
     pts["dipo.carplay.screen_timeout"] = "observe"
@@ -769,11 +772,12 @@ public final class ParkSession {
         nav_java.write_text(ntxt, encoding="utf-8")
 
         rank = {"observe": 1, "change": 2, "replace": 3}
+        mode_of = lambda val: val.get("mode", "") if isinstance(val, dict) else val
         mod_now = json.loads(mod_path.read_text(encoding="utf-8"))
         canon_pts = {}
         for k, v in mod_now["hooks"]["points"].items():
             ck = aliases.get(k, k)
-            if ck not in canon_pts or rank.get(v, 0) > rank.get(canon_pts[ck], 0):
+            if ck not in canon_pts or rank.get(mode_of(v), 0) > rank.get(mode_of(canon_pts[ck]), 0):
                 canon_pts[ck] = v
         mod_now["hooks"]["points"] = canon_pts
         write_json(mod_path, mod_now)
