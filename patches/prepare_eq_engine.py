@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.8.5) from
+prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.8.6) from
 `alexkozler/Gen5W-EQ-Engine` @ `6066d38` (`v0.8.5`) for inclusion in `Gen5W-Suite`:
 
 1. Native Gen5W Home Screen launcher tile (`icons/icon*.png` via `mkicon.sh`) +
@@ -184,10 +184,13 @@ def patch_native_and_app(repo: Path) -> None:
         "CarPlayEq.java tmpfs paths",
     )
 
-    # 3. app/src/com/eqengine/app/MainActivity.java: verify VERSION 0.8.5 & read /dev/eqengine
+    # 3. app/src/com/eqengine/app/MainActivity.java: bump VERSION 0.8.5 -> 0.8.6 & read /dev/eqengine
     main_java = repo / "app/src/com/eqengine/app/MainActivity.java"
-    assert '    static final String VERSION = "0.8.5";' in main_java.read_text(encoding="utf-8"), (
-        "Expected MainActivity.java VERSION 0.8.5"
+    replace_exact(
+        main_java,
+        '    static final String VERSION = "0.8.5";',
+        '    static final String VERSION = "0.8.6";',
+        "MainActivity.java VERSION 0.8.6",
     )
     replace_exact(
         main_java,
@@ -224,10 +227,13 @@ def patch_native_and_app(repo: Path) -> None:
         "Root.java nemesis binary fallback",
     )
 
-    # 5. app/AndroidManifest.xml: verify 0.8.5 + add app icon + DEFAULT & LAUNCHER categories
+    # 5. app/AndroidManifest.xml: bump 0.8.5 (36) -> 0.8.6 (37) + add app icon + DEFAULT & LAUNCHER categories
     manifest = repo / "app/AndroidManifest.xml"
-    assert '    android:versionCode="36"\n    android:versionName="0.8.5">' in manifest.read_text(encoding="utf-8"), (
-        "Expected AndroidManifest.xml version 0.8.5 (versionCode 36)"
+    replace_exact(
+        manifest,
+        '    android:versionCode="36"\n    android:versionName="0.8.5">',
+        '    android:versionCode="37"\n    android:versionName="0.8.6">',
+        "AndroidManifest.xml version 0.8.6 (versionCode 37)",
     )
     replace_exact(
         manifest,
@@ -263,15 +269,18 @@ def patch_native_and_app(repo: Path) -> None:
     )
 
     nemesis_data = repo / "pkg/NEMESIS.data"
-    assert "package-version=0.8.5" in nemesis_data.read_text(encoding="utf-8"), (
-        "Expected pkg/NEMESIS.data package-version=0.8.5"
+    replace_exact(
+        nemesis_data,
+        "package-version=0.8.5",
+        "package-version=0.8.6",
+        "pkg/NEMESIS.data package-version=0.8.6",
     )
 
 
 def patch_act_sh(repo: Path) -> None:
     act = repo / "pkg/bin/act.sh"
 
-    assert "VER=0.8.5" in act.read_text(encoding="utf-8"), "Expected act.sh VER=0.8.5"
+    replace_exact(act, "VER=0.8.5", "VER=0.8.6", "act.sh VER=0.8.6")
 
     # 1. Configure RAM tmpfs /dev/eqengine for AF_F, HOLD_D, HAL_TMP, CPW_D, SHARE_D
     replace_exact(
@@ -575,7 +584,7 @@ def patch_act_sh(repo: Path) -> None:
 def patch_boot_sh(repo: Path) -> None:
     boot = repo / "pkg/bin/boot.sh"
 
-    assert "VER=0.8.5" in boot.read_text(encoding="utf-8"), "Expected boot.sh VER=0.8.5"
+    replace_exact(boot, "VER=0.8.5", "VER=0.8.6", "boot.sh VER=0.8.6")
 
     # 1. Configure RAM tmpfs, minimal pre-mount MOD_DIR staging (<5ms), BUILD_PROP + FW_STAMP, HMGAPID, and CAP_MAX
     replace_exact(
@@ -1586,7 +1595,7 @@ for ic in icon.png icon_night.png icon_disabled.png icon_disabled_night.png; do
     check "eq-engine launcher tile $ic exists" yes "$(test -f "$M/icons/$ic" && echo yes || echo no)"
 done
 DEX_STRINGS=$(unzip -p "$M/app/EQEngine.apk" classes.dex | strings)
-has "EQEngine.apk embeds version 0.8.5" "0.8.5" "$DEX_STRINGS"
+has "EQEngine.apk embeds version 0.8.6" "0.8.6" "$DEX_STRINGS"
 has "EQEngine.apk includes VolumeWatch loudness listener" "VolumeWatch" "$DEX_STRINGS"
 has "EQEngine.apk uses tmpfs /dev/eqengine/cpw/live.bin" "/dev/eqengine/cpw/live.bin" "$DEX_STRINGS"
 has "EQEngine.apk uses tmpfs /dev/eqengine/share/cp_eq.bin" "/dev/eqengine/share/cp_eq.bin" "$DEX_STRINGS"
@@ -1715,7 +1724,7 @@ while [ $i -lt 50 ] && ! grep -q "silent parked wake detected" "$SROOT/data/eqen
     i=$((i + 1))
 done
 has "silent parked wake logged dormancy" "silent parked wake detected" "$(cat "$SROOT/data/eqengine/state/events.log")"
-has "boot.sh wrote version=0.8.5 in status" "version=0.8.5" "$(cat "$SROOT/data/eqengine/state/status")"
+has "boot.sh wrote version=0.8.6 in status" "version=0.8.6" "$(cat "$SROOT/data/eqengine/state/status")"
 check "silent parked wake did NOT start EqService" "no" "$(test -f "$T/am.log" && echo yes || echo no)"
 check "silent parked wake did NOT start 48 kHz keeper" "no" "$(test -f "$T/keeper.log" && echo yes || echo no)"
 check "silent parked wake did NOT start logcat" "no" "$(test -f "$T/logcat.log" && echo yes || echo no)"
