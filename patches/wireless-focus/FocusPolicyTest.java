@@ -302,6 +302,33 @@ public final class FocusPolicyTest {
                 "".equals(psStock.selectAaReconnectTarget(ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON,
                         false, FocusPolicy.MODE_NONE, "", pixelMac, null, true, 15_000L)));
 
+        // 12. Parked teardown suppression of stock onDisconnected(retry=true) & external connectWirelessSession
+        //     (prevents WirelessExplorer.setProjectionThread NPE at 2026-12-16 10:07:15 & 17:31:15):
+        check("BtStandby marker detected when boot_id matches /dev/.openlink-bt",
+                ParkSession.isBtStandbyMarkerActive("boot-abc", "boot-abc\n", "")
+                        && !ParkSession.isBtStandbyMarkerActive("boot-abc", "boot-old\n", ""));
+        ParkSession.ParkSessionPolicy psTeardown = new ParkSession.ParkSessionPolicy();
+        psTeardown.onAaConnected(pixelMac);
+        check("mid-drive transient AA disconnect with SoftAP+BT up preserves stock GPM retry",
+                !psTeardown.shouldSuppressAaDisconnectRetry(
+                        ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON, false, false, 100_000L));
+        check("cold-boot early external connectWirelessSession while BT is ON and SoftAP is starting (12) is allowed",
+                !psTeardown.shouldSuppressExternalAaConnect(12, ParkSession.BT_STATE_ON, false, false, 12_000L));
+        check("PARKED/SHUTDOWN event immediately arms 15s teardown guard even before SoftAP finishes stopping",
+                psTeardown.onParkOrShutdown(true, 200_000L)
+                        && psTeardown.shouldSuppressAaDisconnectRetry(
+                                ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON, false, false, 204_000L)
+                        && psTeardown.shouldSuppressExternalAaConnect(
+                                ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON, false, false, 204_000L));
+        check("Dark Standby (SoftAP disabled / BT off / Home Wi-Fi hold) suppresses retry well past 15s guard",
+                psTeardown.shouldSuppressAaDisconnectRetry(11, 10, true, true, 500_000L)
+                        && psTeardown.shouldSuppressExternalAaConnect(11, 10, true, true, 500_000L));
+        psTeardown.onWakeOrUnpark();
+        check("WAKE/UNPARKED immediately clears teardown guard so normal power-on connect proceeds",
+                !psTeardown.shouldSuppressExternalAaConnect(12, ParkSession.BT_STATE_ON, false, false, 205_000L)
+                        && !psTeardown.shouldSuppressAaDisconnectRetry(
+                                ParkSession.WIFI_AP_STATE_ENABLED, ParkSession.BT_STATE_ON, false, false, 206_000L));
+
         System.out.println("ok    FocusPolicy & ParkSessionPolicy: " + passed + " checks (no car access)");
     }
 }

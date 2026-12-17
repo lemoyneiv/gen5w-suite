@@ -44,6 +44,7 @@ import hmgapi.hook.Points;
 public final class ParkSession {
     private ParkSession() {}
 
+    public static final int WIFI_AP_STATE_DISABLING = 10;
     public static final int WIFI_AP_STATE_ENABLED = 13;
     public static final int BT_STATE_ON = 12;
     public static final int APPLE_VENDOR_ID = 76;
@@ -112,22 +113,53 @@ public final class ParkSession {
             }
         });
 
-        MethodHook onEnd = new MethodHook() {
+        mod.hook(cl, "gpm.receiver.destroy", new MethodHook() {
             @Override
             protected void beforeHookedMethod(Param p) {
                 String addr = connectedWirelessAddr(cl);
                 GPM_POLICY.onAaDisconnected(addr);
             }
-        };
-        mod.hook(cl, "gpm.receiver.destroy", onEnd);
-        mod.hook(cl, "gpm.receiver_service.disconnected", onEnd);
+        });
+        mod.hook(cl, "gpm.receiver_service.disconnected", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param p) {
+                String addr = connectedWirelessAddr(cl);
+                GPM_POLICY.onAaDisconnected(addr);
+                if (!mod.enabled() || p.args == null || p.args.length < 2 || !Boolean.TRUE.equals(p.args[1])) {
+                    return;
+                }
+                Context ctx = sGalService instanceof Context ? (Context) sGalService : app.context;
+                long now = SystemClock.elapsedRealtime();
+                boolean hold = isHomeWifiOrParkedLeaseActiveOnDevice(now, readSysProp("init.svc.wpa_supplicant", ""));
+                boolean btStandby = isBtStandbyMarkerActiveOnDevice();
+                int apState = readWifiApState(ctx);
+                int btState = readBtState();
+                if (GPM_POLICY.shouldSuppressAaDisconnectRetry(apState, btState, hold, btStandby, now)) {
+                    p.args[1] = Boolean.FALSE;
+                    cancelGpmPending();
+                    mod.log("park session: suppressed stock onDisconnected wireless retry during parked teardown");
+                }
+            }
+        });
         mod.hook(cl, "gpm.receiver_service.connect_wireless_session", new MethodHook() {
             @Override
             protected void beforeHookedMethod(Param p) {
                 if (!sInSelfConnect) {
                     cancelGpmPending();
                     Context ctx = sGalService instanceof Context ? (Context) sGalService : app.context;
-                    if (readWifiApState(ctx) == WIFI_AP_STATE_ENABLED && readBtState() == BT_STATE_ON) {
+                    int apState = readWifiApState(ctx);
+                    int btState = readBtState();
+                    if (mod.enabled()) {
+                        long now = SystemClock.elapsedRealtime();
+                        boolean hold = isHomeWifiOrParkedLeaseActiveOnDevice(now, readSysProp("init.svc.wpa_supplicant", ""));
+                        boolean btStandby = isBtStandbyMarkerActiveOnDevice();
+                        if (GPM_POLICY.shouldSuppressExternalAaConnect(apState, btState, hold, btStandby, now)) {
+                            p.setResult(null);
+                            mod.log("park session: suppressed external connectWirelessSession during parked teardown");
+                            return;
+                        }
+                    }
+                    if (apState == WIFI_AP_STATE_ENABLED && btState == BT_STATE_ON) {
                         GPM_POLICY.onExternalConnectWhileApReady();
                     }
                 }
@@ -144,7 +176,7 @@ public final class ParkSession {
                     if (CarEvents.PARKED.equals(event) || CarEvents.SHUTDOWN.equals(event)) {
                         cancelGpmPending();
                         GPM_POLICY.noteAaPhone(connectedWirelessAddr(cl));
-                        if (!GPM_POLICY.onParkOrShutdown(true)) return;
+                        if (!GPM_POLICY.onParkOrShutdown(true, SystemClock.elapsedRealtime())) return;
                         FocusGuard.mainHandler().post(new Runnable() {
                             @Override
                             public void run() {
@@ -779,6 +811,21 @@ public final class ParkSession {
         return s;
     }
 
+    public static boolean isBtStandbyMarkerActiveOnDevice() {
+        String curBoot = readSmallUtf8(new File("/proc/sys/kernel/random/boot_id")).trim();
+        String ol = readSmallUtf8(new File("/dev/.openlink-bt")).trim();
+        String bn = readSmallUtf8(new File("/dev/.hmgapi-bounce-bt")).trim();
+        return isBtStandbyMarkerActive(curBoot, ol, bn);
+    }
+
+    public static boolean isBtStandbyMarkerActive(String curBootId, String openlinkBtMarker, String bounceBtMarker) {
+        String boot = curBootId == null ? "" : curBootId.trim();
+        if (boot.isEmpty()) return false;
+        String ol = openlinkBtMarker == null ? "" : openlinkBtMarker.trim();
+        String bn = bounceBtMarker == null ? "" : bounceBtMarker.trim();
+        return (!ol.isEmpty() && boot.equals(ol)) || (!bn.isEmpty() && boot.equals(bn));
+    }
+
     public static boolean isHomeWifiOrParkedLeaseActiveOnDevice(long nowElapsedMs, String wpaSupplicantProp) {
         String curBoot = readSmallUtf8(new File("/proc/sys/kernel/random/boot_id")).trim();
         String wifiJson = readSmallUtf8(new File("/data/hmgapi/public/wifi.json"));
@@ -887,6 +934,7 @@ public final class ParkSession {
     public static final class ParkSessionPolicy {
         public static final long BONJOUR_COOLDOWN_MS = 8_000L;
         public static final long AA_CONNECT_COOLDOWN_MS = 4_500L;
+        public static final long PARK_TEARDOWN_GUARD_MS = 15_000L;
         public static final int MAX_AA_RETRIES = 2;
 
         private String lastAaPhone = "";
@@ -896,6 +944,7 @@ public final class ParkSession {
         private boolean parkedCycle;
         private boolean coldBootNudgeUsed;
         private boolean needsBonjourRestart;
+        private long parkedTeardownSinceMs;
         private long lastBonjourRestartAtMs;
         private long lastAaConnectAtMs;
         private int aaRetryCount;
@@ -959,6 +1008,7 @@ public final class ParkSession {
             aaUp = true;
             coldBootNudgeUsed = true;
             parkedCycle = false;
+            parkedTeardownSinceMs = 0L;
             aaRetryCount = 0;
         }
 
@@ -971,6 +1021,7 @@ public final class ParkSession {
             cpUp = true;
             coldBootNudgeUsed = true;
             parkedCycle = false;
+            parkedTeardownSinceMs = 0L;
             needsBonjourRestart = false;
             if (transport == 1) {
                 hadWirelessCpThisBoot = true;
@@ -982,8 +1033,15 @@ public final class ParkSession {
         }
 
         public synchronized boolean onParkOrShutdown(boolean isGpm) {
+            return onParkOrShutdown(isGpm, 0L);
+        }
+
+        public synchronized boolean onParkOrShutdown(boolean isGpm, long nowMs) {
             parkedCycle = true;
             aaRetryCount = 0;
+            if (nowMs > 0L) {
+                parkedTeardownSinceMs = nowMs;
+            }
             if (isGpm) {
                 return aaUp;
             }
@@ -996,7 +1054,49 @@ public final class ParkSession {
 
         public synchronized void onWakeOrUnpark() {
             parkedCycle = true;
+            parkedTeardownSinceMs = 0L;
             aaRetryCount = 0;
+        }
+
+        private boolean inParkTeardownWindow(long nowMs) {
+            return parkedTeardownSinceMs > 0L
+                    && nowMs >= parkedTeardownSinceMs
+                    && (nowMs - parkedTeardownSinceMs) < PARK_TEARDOWN_GUARD_MS;
+        }
+
+        /**
+         * Returns {@code true} when stock {@code GalReceiverService.onDisconnected(..., retry=true, ...)}
+         * must be rewritten to {@code retry=false} so {@code ConnectionHandler} does not invoke
+         * {@code WirelessExplorer.connectWireless} on a torn-down projection thread (causing
+         * {@code NullPointerException} at {@code WirelessExplorer.setProjectionThread}).
+         */
+        public synchronized boolean shouldSuppressAaDisconnectRetry(
+                int apState,
+                int btState,
+                boolean homeOrParkedHold,
+                boolean btStandbyMarkerActive,
+                long nowMs) {
+            if (homeOrParkedHold || btStandbyMarkerActive || inParkTeardownWindow(nowMs)) {
+                return true;
+            }
+            return apState != WIFI_AP_STATE_ENABLED || btState != BT_STATE_ON;
+        }
+
+        /**
+         * Returns {@code true} when a non-self {@code GalReceiverService.connectWirelessSession(addr)}
+         * call arrives during parked teardown / Home Wi-Fi / Bluetooth standby and must be skipped,
+         * while still allowing early cold-boot calls when Bluetooth is ON and SoftAP is starting.
+         */
+        public synchronized boolean shouldSuppressExternalAaConnect(
+                int apState,
+                int btState,
+                boolean homeOrParkedHold,
+                boolean btStandbyMarkerActive,
+                long nowMs) {
+            if (homeOrParkedHold || btStandbyMarkerActive || inParkTeardownWindow(nowMs)) {
+                return true;
+            }
+            return btState != BT_STATE_ON || apState == WIFI_AP_STATE_DISABLING;
         }
 
         public synchronized boolean shouldRestartCarPlayBonjour(
