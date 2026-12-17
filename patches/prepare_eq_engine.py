@@ -586,7 +586,7 @@ def patch_boot_sh(repo: Path) -> None:
         '[ -z "$EQE_TEST_ROOT" ] && [ -x /system/bin/mount ] && MOUNT=/system/bin/mount\n'
         'RAM=/dev/eqengine\n'
         'CAP_MAX=${EQE_CAP_MAX:-45}\n'
-        'RESUME_DELAY=${EQE_RESUME_DELAY:-0}\n'
+        'RESUME_DELAY=${EQE_RESUME_DELAY:-12}\n'
         'HMGAPID_BIN=${EQE_HMGAPID:-}\n'
         'NEED_MOD_SYNC=0\n'
         '_inst_st=""\n'
@@ -820,29 +820,65 @@ def patch_boot_sh(repo: Path) -> None:
         '    return 1\n'
         '}\n'
         '\n'
+        'LAST_VP=""\n'
+        'DRAIN_SINCE=0\n'
+        'active_playback_draining() {\n'
+        '    [ "${SVC_STARTED:-0}" = 1 ] && [ "${SILENT_DORMANT:-1}" = 0 ] || { DRAIN_SINCE=0; return 1; }\n'
+        '    if pcm_running; then\n'
+        '        _du=$(up)\n'
+        '        [ $DRAIN_SINCE = 0 ] && DRAIN_SINCE=$_du\n'
+        '        if [ $((_du - DRAIN_SINCE)) -lt 10 ]; then\n'
+        '            return 0\n'
+        '        fi\n'
+        '    else\n'
+        '        DRAIN_SINCE=0\n'
+        '    fi\n'
+        '    return 1\n'
+        '}\n'
+        '\n'
         'is_silent_parked_wake() {\n'
-        '    [ -f ${EQE_TEST_ROOT:-}/dev/.openlink-bt ] && return 0\n'
+        '    LAST_VP=""\n'
+        '    if [ -f ${EQE_TEST_ROOT:-}/dev/.openlink-bt ]; then\n'
+        '        active_playback_draining && return 1\n'
+        '        return 0\n'
+        '    fi\n'
         '    if [ -n "$HMGAPID_BIN" ]; then\n'
-        '        _vo=$($HMGAPID_BIN vehicle power 2>/dev/null)\n'
+        '        _vo=$($HMGAPID_BIN vehicle power parked 2>/dev/null)\n'
         '        _vp=""\n'
+        '        _vpk=""\n'
         '        if [ -n "$_vo" ]; then\n'
         '            while read -r _vk _vv _vr; do\n'
         '                case "$_vk" in\n'
         '                    power) _vp=$_vv ;;\n'
+        '                    parked) _vpk=$_vv ;;\n'
         '                esac\n'
         '            done <<EOF_VEH\n'
         '$_vo\n'
         'EOF_VEH\n'
         '        fi\n'
+        '        LAST_VP=$_vp\n'
         '        case "$_vp" in\n'
-        '            adm|preparing_off|off) return 0 ;;\n'
-        '            on|logic_on|system_ready) return 1 ;;\n'
+        '            adm)\n'
+        '                if [ "${SVC_STARTED:-0}" = 1 ] && [ "${SILENT_DORMANT:-1}" = 0 ]; then\n'
+        '                    if [ "$_vpk" = 0 ]; then\n'
+        '                        DRAIN_SINCE=0\n'
+        '                        return 1\n'
+        '                    fi\n'
+        '                    active_playback_draining && return 1\n'
+        '                fi\n'
+        '                return 0 ;;\n'
+        '            preparing_off|off) DRAIN_SINCE=0; return 0 ;;\n'
+        '            on|logic_on|system_ready) DRAIN_SINCE=0; return 1 ;;\n'
         '            delay_mode)\n'
-        '                [ -f ${EQE_TEST_ROOT:-}/dev/.hmgapi-proj-faststart ] && return 1\n'
+        '                if [ -f ${EQE_TEST_ROOT:-}/dev/.hmgapi-proj-faststart ]; then\n'
+        '                    DRAIN_SINCE=0\n'
+        '                    return 1\n'
+        '                fi\n'
+        '                active_playback_draining && return 1\n'
         '                return 0 ;;\n'
         '        esac\n'
         '    fi\n'
-        '    [ -f ${EQE_TEST_ROOT:-}/dev/.hmgapi-proj-faststart ] && return 1\n'
+        '    [ -f ${EQE_TEST_ROOT:-}/dev/.hmgapi-proj-faststart ] && { DRAIN_SINCE=0; return 1; }\n'
         '    pcm_running && return 1\n'
         '    [ -n "$HMGAPID_BIN" ] || return 1\n'
         '    if [ "${EQE_EARLY_BOOT_GUARD:-1}" = 1 ] && [ "$(up)" -lt 25 ]; then\n'
@@ -1168,7 +1204,7 @@ def patch_boot_sh(repo: Path) -> None:
         'RESUME_PENDING=0\n'
         'RESUME_AT=0\n'
         'if ! is_silent_parked_wake; then\n'
-        '    if [ $RESUME_DELAY -gt 0 ]; then\n'
+        '    if [ $RESUME_DELAY -gt 0 ] && [ "$(up)" -ge 35 ]; then\n'
         '        RESUME_PENDING=1\n'
         '        RESUME_AT=$(up)\n'
         '    else\n'
@@ -1223,7 +1259,7 @@ def patch_boot_sh(repo: Path) -> None:
         '        if [ $SILENT_DORMANT = 1 ]; then\n'
         '            SILENT_DORMANT=0\n'
         '            RESUME_KICK=1\n'
-        '            if [ $RESUME_DELAY -gt 0 ]; then\n'
+        '            if [ $RESUME_DELAY -gt 0 ] && [ "$LAST_VP" != delay_mode ] && { [ $SVC_STARTED = 1 ] || [ $NOW -ge 25 ]; }; then\n'
         '                RESUME_PENDING=1\n'
         '                RESUME_AT=$NOW\n'
         '                event "cabin active: deferring EQ Engine audio monitoring ${RESUME_DELAY}s"\n'
@@ -1341,7 +1377,7 @@ def create_hmgapi_mod_scaffold(repo: Path, hmgapi_dir: Path) -> None:
     mod_json = {
         "id": "eq-engine",
         "name": "EQ Engine",
-        "version": "0.8.5",
+        "version": "0.8.6",
         "hmgapi": ">=1.1.1",
         "authors": ["alexkozler", "lemoyneiv"],
         "license": "GPL-2.0-only",
@@ -1369,7 +1405,7 @@ def create_hmgapi_mod_scaffold(repo: Path, hmgapi_dir: Path) -> None:
         ],
         "usb": ["EQENGINE", "EQENGINE_CURVES"],
         "vehicle": {
-            "read": ["power", "doors.closed"],
+            "read": ["power", "doors.closed", "parked"],
         },
         "provides": {
             "launcher": [
@@ -1492,7 +1528,7 @@ chmod 755 "$HERE/eq-engine/bin/"* "$HERE/eq-engine/open.sh"
 
 # Deterministic mod_stamp across staged payload so boot.sh fast-paths normal boots in <15ms
 STAMP=$(cd "$HERE/eq-engine" && sha256sum lib/*.so conf/* bin/* | sha256sum | cut -d' ' -f1)
-echo "0.8.5-$STAMP" > "$HERE/eq-engine/lib/mod_stamp"
+echo "0.8.6-$STAMP" > "$HERE/eq-engine/lib/mod_stamp"
 
 echo "== 3. Running EQ Engine ASan/UBSan C filter, VHQ resampler, CarPlay watch & shell suites =="
 export ASAN_OPTIONS=detect_leaks=0
@@ -1504,7 +1540,7 @@ sh "$HERE/native/cpwtest/run.sh"
 EQE_CAR="$HERE/car-files" bash "$HERE/tests/boot/run.sh" dash
 sh "$HERE/test-hmgapi.sh"
 
-echo "== 4. Checking HMG-API points, head-unit shell commands & signing eq-engine 0.8.5 =="
+echo "== 4. Checking HMG-API points, head-unit shell commands & signing eq-engine 0.8.6 =="
 python3 "$HMGAPI_SDK/bin/check-points.py" "$HERE/eq-engine"
 sh "$HMGAPI_SDK/bin/check-scripts.sh" "$HERE/eq-engine"
 PKG_OUT=$(OUT="$HERE/out" sh "$HMGAPI_SDK/bin/mkmodpkg.sh" "$HERE/eq-engine" "$HMGAPI_KEY")
@@ -1513,9 +1549,9 @@ SIGNED_ZIP=$(echo "$PKG_OUT" | tail -1)
 OUT="$HERE/out" sh "$HMGAPI_SDK/bin/mknemesismod.sh" "$SIGNED_ZIP"
 
 mkdir -p "$HERE/dist"
-cp "$SIGNED_ZIP" "$HERE/dist/eq-engine-v0.8.5.hmgapi.zip"
-cp "$HERE/out/dist/eq-engine-0.8.5-nemesis-package.zip" "$HERE/dist/eq-engine-v0.8.5-nemesis-package.zip"
-python3 - "$HERE/eq-engine/open.sh" "$HERE/dist/eq-engine-v0.8.5-nemesis-package.zip" <<'PY'
+cp "$SIGNED_ZIP" "$HERE/dist/eq-engine-v0.8.6.hmgapi.zip"
+cp "$HERE/out/dist/eq-engine-0.8.6-nemesis-package.zip" "$HERE/dist/eq-engine-v0.8.6-nemesis-package.zip"
+python3 - "$HERE/eq-engine/open.sh" "$HERE/dist/eq-engine-v0.8.6-nemesis-package.zip" <<'PY'
 import sys, zipfile
 open_bytes = open(sys.argv[1], "rb").read()
 pkg = sys.argv[2]
@@ -1727,6 +1763,38 @@ while [ $i -lt 60 ] && [ -f "$SROOT/dev/eqengine/resampler.pid" ]; do
 done
 check "resampler.log logcat capture auto-stopped at CAP_MAX" "no" "$(test -f "$SROOT/dev/eqengine/resampler.pid" && echo yes || echo no)"
 
+# 3b3. Post-drive power=adm (SVC_STARTED=1, SILENT_DORMANT=0):
+#      - while parked=0 (cabin accessory/RAP audio), keeper stays alive indefinitely;
+#      - once door opens/closes (parked=1 + .openlink-bt) while pcm2p is still RUNNING, keeper holds
+#        for active playback drain (up to 10s simulated uptime) before entering dormancy cleanly!
+read u_adm0 _ < "$SROOT/proc/uptime"; u_adm0=${u_adm0%%.*}
+printf 'power adm\\nparked 0\\ndoors.closed 1\\n' > "$T/veh.txt"
+i=0
+while [ $i -lt 40 ]; do
+    read u_now _ < "$SROOT/proc/uptime"; u_now=${u_now%%.*}
+    if [ $((u_now - u_adm0)) -ge 20 ]; then break; fi
+    /bin/sleep 0.02
+    i=$((i + 1))
+done
+check "post-drive power=adm with parked=0 kept 48 kHz keeper alive across 20s RAP window" \\
+    "yes" "$(test -f "$SROOT/data/eqengine/state/keep.pid" && echo yes || echo no)"
+
+mkdir -p "$SROOT/proc/asound/card0/pcm2p/sub0"
+echo "state: RUNNING" > "$SROOT/proc/asound/card0/pcm2p/sub0/status"
+: > "$SROOT/dev/.openlink-bt"
+read u_dr0 _ < "$SROOT/proc/uptime"; u_dr0=${u_dr0%%.*}
+printf 'power adm\\nparked 1\\ndoors.closed 1\\n' > "$T/veh.txt"
+i=0
+while [ $i -lt 60 ] && [ -f "$SROOT/data/eqengine/state/keep.pid" ]; do
+    /bin/sleep 0.02
+    i=$((i + 1))
+done
+read u_dr1 _ < "$SROOT/proc/uptime"; u_dr1=${u_dr1%%.*}
+check "parked teardown waited >=10s simulated playback drain before stopping keeper" \\
+    "yes" "$([ $((u_dr1 - u_dr0)) -ge 10 ] && [ ! -f "$SROOT/data/eqengine/state/keep.pid" ] && echo yes || echo "no:$((u_dr1 - u_dr0))")"
+rm -f "$SROOT/dev/.openlink-bt"
+rm -rf "$SROOT/proc/asound"
+
 # 3c. Verify power=adm stays dormant even when pcm2p/sub0/status is RUNNING, EQE_RESUME_DELAY projection settle deferral,
 #     service restart SIGTERM (mod still enabled) keeps overlay mounted, and mod-disable SIGTERM unmounts!
 kill -TERM "$BPID"
@@ -1829,7 +1897,7 @@ wait "$BPID" 2>/dev/null || true
 has "post-update Boot #1 fast-mounted BEFORE syncing act.sh and with ZERO pre-mount md5 forks" \\
     "mount_md5_before=0 act_before=no target=$SROOT/stock-farm/etc/audio_effects.conf" "$(cat "$T/mount_fast.log")"
 check "post-update Boot #1 synced act.sh right after fast-mount" "yes" "$(test -x "$SROOT/data/eqengine/bin/act.sh" && echo yes || echo no)"
-check "post-update Boot #1 updated mod_stamp to 0.8.5" "$(cat "$M/lib/mod_stamp")" "$(cat "$SROOT/data/eqengine/state/mod_stamp")"
+check "post-update Boot #1 updated mod_stamp to 0.8.6" "$(cat "$M/lib/mod_stamp")" "$(cat "$SROOT/data/eqengine/state/mod_stamp")"
 
 "$T/stubs/umount" "$SROOT/stock-farm/etc/audio_effects.conf"
 rm -f "$SROOT/system/etc/audio_effects.conf"
@@ -1964,7 +2032,7 @@ def patch_boot_test_speedup(repo: Path) -> None:
 
 
 def prepare_eq_engine(repo: Path, hmgapi_dir: Path) -> None:
-    print("== Preparing eq-engine 0.8.5 (on alexkozler/Gen5W-EQ-Engine @ 6066d38)")
+    print("== Preparing eq-engine 0.8.6 (on alexkozler/Gen5W-EQ-Engine @ 6066d38)")
     reconstruct_stock_audio_effects(repo)
     patch_native_and_app(repo)
     patch_act_sh(repo)
