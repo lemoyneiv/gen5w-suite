@@ -224,6 +224,21 @@ do
     uninstall_nemesis_pkg "$pkg"
 done
 
+# Remove a stale duplicate standalone fitcamx.gen5w NEMESIS listing ONLY when fitcamx-gen5w is
+# already managed by HMG-API (never touch standalone fitcamx.gen5w without the HMG-API mod).
+if [ -f /data/nemesis/apps/fitcamx.gen5w/NEMESIS.data ] && [ -d /data/hmgapi/mods/fitcamx-gen5w ]; then
+    if [ -d /data/nemesis/backup/fitcamx.gen5w ] && [ -f /data/nemesis/apps/fitcamx.gen5w/bin/rearcam.jar ]; then
+        CLASSPATH=/data/nemesis/apps/fitcamx.gen5w/bin/rearcam.jar ANDROID_ROOT=/system ANDROID_DATA=/data \
+            /system/bin/app_process /system/bin fitcamx.rearcam.StandaloneInstaller migrate-to-hmgapi /data/nemesis/apps/fitcamx.gen5w >> "$LOG" 2>&1 || true
+    fi
+    if [ ! -d /data/nemesis/backup/fitcamx.gen5w ]; then
+        msg "Removing duplicate fitcamx.gen5w NEMESIS entry (fitcamx-gen5w is managed by HMG-API)"
+        rm -rf /data/nemesis/apps/fitcamx.gen5w 2>/dev/null || true
+    else
+        msg "Keeping fitcamx.gen5w (standalone backup could not be migrated automatically)"
+    fi
+fi
+
 # Sweep /data/nemesis/apps/* for any remaining Leafia or Evergreen precursor NEMESIS packages
 for app_dir in /data/nemesis/apps/*; do
     [ -f "$app_dir/NEMESIS.data" ] || continue
@@ -577,7 +592,7 @@ install_suite_mod() {
 
 install_suite_mod 4  "Wireless CarPlay + Android Auto" wireless-carplay-aa "$USB/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip" "$SUITE_V2_UUID"
 install_suite_mod 5  "ADB over Wi-Fi / USB"            adb                 "$USB/HMGAPI/updates/02-adb.hmgapi.zip"                 "$VYSSE_UUID"
-install_suite_mod 6  "Android Auto DPI"                aa-dpi              "$USB/HMGAPI/updates/03-aa-dpi.hmgapi.zip"              "$SUITE_UUID"
+install_suite_mod 6  "Android Auto DPI"                aa-dpi              "$USB/HMGAPI/updates/03-aa-dpi.hmgapi.zip"              "$SUITE_V2_UUID"
 install_suite_mod 7  "EV Routing for Android Auto"     egmp-aa-ev          "$USB/HMGAPI/updates/04-egmp-aa-ev.hmgapi.zip"          "$EGMP_UUID"
 install_suite_mod 8  "Comfort & Startup"               hmgapi-comfort      "$USB/HMGAPI/updates/05-hmgapi-comfort.hmgapi.zip"      "$SUITE_V2_UUID"
 install_suite_mod 9  "Light Vibes"                     light-vibes         "$USB/HMGAPI/updates/06-light-vibes.hmgapi.zip"         "$SUITE_UUID"

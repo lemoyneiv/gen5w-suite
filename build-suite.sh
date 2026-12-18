@@ -291,12 +291,7 @@ echo "=================================================================="
     cp dist/aa-dpi-0.3.0.zip "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0.hmgapi.zip"
     cp out/dist/aa-dpi-0.3.0-nemesis-package.zip "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0-nemesis-package.zip"
 )
-if [ -f "$REL_CACHE/suite-signed/aa-dpi-v0.3.0.hmgapi.zip" ] && \
-   echo "${AADPI_REL_SHA}  $REL_CACHE/suite-signed/aa-dpi-v0.3.0.hmgapi.zip" | sha256sum -c - >/dev/null 2>&1; then
-    verify_official_mod "$REL_CACHE/suite-signed/aa-dpi-v0.3.0.hmgapi.zip" "$LEGACY_SUITE_UUID"
-    cp "$REL_CACHE/suite-signed/aa-dpi-v0.3.0.hmgapi.zip" "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0.hmgapi.zip"
-    cp "$REL_CACHE/suite-signed/aa-dpi-v0.3.0-nemesis-package.zip" "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0-nemesis-package.zip"
-fi
+verify_official_mod "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0.hmgapi.zip" "$SUITE_V2_UUID"
 
 echo ""
 echo "=================================================================="
@@ -317,17 +312,21 @@ unzip -q "$REL_CACHE/sdk/hmgapi-mod-sdk-1.1.0.zip" -d "$WORK_SRC/sdk-1.1.0"
     cd "$WORK_SRC/hmgapi-comfort"
     HMGAPI_SDK="$WORK_SRC/sdk-1.1.0" env -u HMGAPI_FLOOR_POINTS sh ./build.sh
 )
-COMFORT_HMG="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}.zip"
+COMFORT_HMG="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}.hmgapi.zip"
+[ -f "$COMFORT_HMG" ] || COMFORT_HMG="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}.zip"
 COMFORT_STANDALONE_HMG_USB="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}-hmgapi-usb.zip"
 COMFORT_STANDALONE_NEM_PKG="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}-nemesis-package.zip"
 COMFORT_STANDALONE_NEM_USB="$WORK_SRC/hmgapi-comfort/dist/hmgapi-comfort-v${CVER}-nemesis-usb.zip"
-if [ -f "$REL_CACHE/comfort/hmgapi-comfort-v${CVER}.zip" ]; then
-    verify_official_mod "$REL_CACHE/comfort/hmgapi-comfort-v${CVER}.zip" "$SUITE_V2_UUID"
-    COMFORT_HMG="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}.zip"
-    COMFORT_STANDALONE_HMG_USB="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-hmgapi-usb.zip"
-    COMFORT_STANDALONE_NEM_PKG="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-nemesis-package.zip"
-    COMFORT_STANDALONE_NEM_USB="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-nemesis-usb.zip"
-fi
+for _c_cand in "$REL_CACHE/comfort/hmgapi-comfort-v${CVER}.hmgapi.zip" "$REL_CACHE/comfort/hmgapi-comfort-v${CVER}.zip"; do
+    if [ -f "$_c_cand" ]; then
+        verify_official_mod "$_c_cand" "$SUITE_V2_UUID"
+        COMFORT_HMG="$_c_cand"
+        COMFORT_STANDALONE_HMG_USB="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-hmgapi-usb.zip"
+        COMFORT_STANDALONE_NEM_PKG="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-nemesis-package.zip"
+        COMFORT_STANDALONE_NEM_USB="$REL_CACHE/comfort/hmgapi-comfort-v${CVER}-nemesis-usb.zip"
+        break
+    fi
+done
 sh "$HMGAPI_SDK/bin/mknemesismod.sh" "$COMFORT_HMG"
 COMFORT_SUITE_NEM="$SUITE_ROOT/out/dist/hmgapi-comfort-${CVER}-nemesis-package.zip"
 python3 - "$WORK_SRC/hmgapi-comfort/hmgapi-comfort/open.sh" "$COMFORT_SUITE_NEM" <<'PY'
@@ -524,6 +523,16 @@ echo ""
 echo "=================================================================="
 echo " STEP 8: End-to-End Multi-Mod & Standalone Integration Tests"
 echo "=================================================================="
+for _vz in "$STAGE_EXEC/HMGAPI/updates"/*.hmgapi.zip; do
+    [ -f "$_vz" ] || continue
+    case "${_vz##*/}" in
+        02-adb.hmgapi.zip)         _eu="$VYSSE_UUID" ;;
+        04-egmp-aa-ev.hmgapi.zip)  _eu="$EGMP_UUID" ;;
+        06-light-vibes.hmgapi.zip) _eu="$LEGACY_SUITE_UUID" ;;
+        *)                         _eu="$SUITE_V2_UUID" ;;
+    esac
+    python3 "$SUITE_ROOT/tools/verify-mod-release.py" "$_vz" --expected-uuid "$_eu" --engine-jar "$HMGAPI_SDK/lib/hmgapi-engine.jar"
+done
 sh "$SUITE_ROOT/tools/integration-test.sh" "$STAGE_EXEC/HMGAPI/updates" "$SUITE_ROOT/dist/standalone"
 
 (cd "$STAGE_EXEC" && zip -qr "$SUITE_ROOT/dist/gen5w-suite-v${SUITE_VER}-usb.zip" .)

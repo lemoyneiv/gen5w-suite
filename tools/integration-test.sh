@@ -127,7 +127,7 @@ do
             04-egmp-aa-ev.hmgapi.zip)
                 has "$P: ${z##*/} signed by official AwsomeFox key" \
                     "author key 839375d3-8aea-884a-a9e9-c79964fe5d88" "$out" ;;
-            01-wireless-carplay-aa.hmgapi.zip|05-hmgapi-comfort.hmgapi.zip|07-eq-engine.hmgapi.zip)
+            01-wireless-carplay-aa.hmgapi.zip|03-aa-dpi.hmgapi.zip|05-hmgapi-comfort.hmgapi.zip|07-eq-engine.hmgapi.zip)
                 has "$P: ${z##*/} recognized on trusted author list as lemoyneiv" \
                     "author   lemoyneiv (author key 5aa22839-7070-8177-9660-14941b7463c5, on HMG-API's trusted author list)" "$out" ;;
             *)

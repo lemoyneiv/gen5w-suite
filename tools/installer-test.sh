@@ -324,7 +324,7 @@ done
 for pair in \
     "wireless-carplay-aa:5aa22839-7070-8177-9660-14941b7463c5" \
     "adb:7251ce71-a146-8a1e-958b-dbffc6af7359" \
-    "aa-dpi:28ad71e0-07c0-8e61-8bf3-380cc71f9280" \
+    "aa-dpi:5aa22839-7070-8177-9660-14941b7463c5" \
     "egmp-aa-ev:839375d3-8aea-884a-a9e9-c79964fe5d88" \
     "hmgapi-comfort:5aa22839-7070-8177-9660-14941b7463c5" \
     "light-vibes:28ad71e0-07c0-8e61-8bf3-380cc71f9280" \
