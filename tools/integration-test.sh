@@ -127,12 +127,9 @@ do
             04-egmp-aa-ev.hmgapi.zip)
                 has "$P: ${z##*/} signed by official AwsomeFox key" \
                     "author key 839375d3-8aea-884a-a9e9-c79964fe5d88" "$out" ;;
-            01-wireless-carplay-aa.hmgapi.zip|03-aa-dpi.hmgapi.zip|05-hmgapi-comfort.hmgapi.zip|07-eq-engine.hmgapi.zip)
-                has "$P: ${z##*/} recognized on trusted author list as lemoyneiv" \
-                    "author   lemoyneiv (author key 5aa22839-7070-8177-9660-14941b7463c5, on HMG-API's trusted author list)" "$out" ;;
             *)
                 has "$P: ${z##*/} recognized on trusted author list as lemoyneiv" \
-                    "author   lemoyneiv (author key 28ad71e0-07c0-8e61-8bf3-380cc71f9280, on HMG-API's trusted author list)" "$out" ;;
+                    "author   lemoyneiv (author key 5aa22839-7070-8177-9660-14941b7463c5, on HMG-API's trusted author list)" "$out" ;;
         esac
     done
 
@@ -144,7 +141,7 @@ do
     check "$P: aa-dpi authors" "eliotwass, AwsomeFox, lemoyneiv" "$(mod_authors aa-dpi)"
     check "$P: egmp-aa-ev stock authors preserved" "willemcvu, AwsomeFox" "$(mod_authors egmp-aa-ev)"
     check "$P: hmgapi-comfort original author" "lemoyneiv" "$(mod_authors hmgapi-comfort)"
-    check "$P: light-vibes authors" "Kyle (dibble9012), lemoyneiv" "$(mod_authors light-vibes)"
+    check "$P: synesthesia authors" "lemoyneiv, Kyle (dibble9012)" "$(mod_authors synesthesia)"
     check "$P: eq-engine authors" "alexkozler, lemoyneiv" "$(mod_authors eq-engine)"
     check "$P: HMGAPI/FORCE absent on USB stick" "no" \
         "$([ -e "$UPDATES_DIR/../FORCE" ] && echo yes || echo no)"
@@ -160,11 +157,11 @@ do
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/adb/mod.json")"
     check "$P: egmp-aa-ev version 0.8.4" "0.8.4" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/egmp-aa-ev/mod.json")"
-    check "$P: hmgapi-comfort version 1.2.1" "1.2.1" \
+    check "$P: hmgapi-comfort version 1.2.2" "1.2.2" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/hmgapi-comfort/mod.json")"
-    check "$P: light-vibes version 0.7.0" "0.7.0" \
-        "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/light-vibes/mod.json")"
-    check "$P: eq-engine version 0.8.6" "0.8.6" \
+    check "$P: synesthesia version 0.9.3" "0.9.3" \
+        "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/synesthesia/mod.json")"
+    check "$P: eq-engine version 0.8.7" "0.8.7" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/eq-engine/mod.json")"
 
     # Plan across ALL mods simultaneously (verify pre-seeded hmgapi-openlink causes 0 warnings before OpenLink is installed)
@@ -208,10 +205,10 @@ do
     has "$P: egmp-aa-ev relay service scheduled" "egmp-aa-ev relay" "$(cat "$R/data/hmgapi/state/services.txt")"
     has "$P: hmgapi-comfort fast-path welcome android service scheduled" "hmgapi-comfort welcome system android yes jar app/Comfort.apk dev.lemoyne.comfort.WelcomeDaemon" "$(cat "$R/data/hmgapi/state/services.txt")"
     hasnt "$P: hmgapi-comfort omits obsolete starter shell service" "hmgapi-comfort starter" "$(cat "$R/data/hmgapi/state/services.txt")"
-    has "$P: light-vibes lights service scheduled" "light-vibes lights" "$(cat "$R/data/hmgapi/state/services.txt")"
+    has "$P: synesthesia lights service scheduled" "synesthesia lights" "$(cat "$R/data/hmgapi/state/services.txt")"
     has "$P: eq-engine early boot service scheduled" "eq-engine boot root boot yes script bin/boot.sh" "$(cat "$R/data/hmgapi/state/services.txt")"
     has "$P: Comfort.apk companion app scheduled" "dev.lemoyne.comfort hmgapi-comfort" "$(cat "$R/data/hmgapi/state/apps.txt")"
-    has "$P: LightVibes.apk companion app scheduled" "lightvibes.app light-vibes" "$(cat "$R/data/hmgapi/state/apps.txt")"
+    has "$P: Synesthesia.apk companion app scheduled" "dev.lemoyne.synesthesia synesthesia" "$(cat "$R/data/hmgapi/state/apps.txt")"
     has "$P: EQEngine.apk companion app scheduled" "com.eqengine.app eq-engine" "$(cat "$R/data/hmgapi/state/apps.txt")"
     has "$P: eq-engine launcher tile declared & readable" '"icon": "icons/icon.png"' "$(cat "$R/data/hmgapi/mods/eq-engine/mod.json")"
     check "$P: eq-engine launcher icon world-readable" "yes" "$(test -r "$R/data/hmgapi/mods/eq-engine/icons/icon.png" && echo yes || echo no)"
@@ -266,11 +263,11 @@ with zipfile.ZipFile(matches[-1]) as z:
     print(json.loads(z.read("mod.json"))["version"])
 PY
 )
-    echo "== Standalone Comfort (${CVER}), Light Vibes (0.7.0) & EQ Engine (0.8.6) package verification =="
+    echo "== Standalone Comfort (${CVER}), Synesthesia (0.9.3) & EQ Engine (0.8.7) package verification =="
     for spec in \
         "hmgapi-comfort:${CVER}" \
-        "light-vibes:0.7.0" \
-        "eq-engine:0.8.6"
+        "synesthesia:0.9.3" \
+        "eq-engine:0.8.7"
     do
         mid=${spec%:*}
         mver=${spec#*:}

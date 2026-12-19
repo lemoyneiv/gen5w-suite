@@ -25,7 +25,7 @@ esac
 cd "$USB" || exit 1
 USB=$PWD
 
-SUITE_VER="1.1.44"
+SUITE_VER="1.1.45"
 CORE_VER="2.0.0-alpha.8"
 SUITE_STEPS=12
 SUITE_PID=$$
@@ -446,6 +446,7 @@ if [ -f "$USB/HMGAPI/RESET_SETTINGS" ]; then
           /data/hmgapi/settings/egmp-aa-ev.json \
           /data/hmgapi/settings/hmgapi-comfort.json \
           /data/hmgapi/settings/light-vibes.json \
+          /data/hmgapi/settings/synesthesia.json \
           /data/hmgapi/settings/eq-engine.json \
           /data/hmgapi/settings/.ble_seeded \
           /data/hmgapi/settings/.suite_allow_checked \
@@ -574,6 +575,7 @@ install_suite_mod() {
                 case "$id" in
                     hmgapi-comfort) pm uninstall dev.lemoyne.comfort >> "$LOG" 2>&1 ;;
                     light-vibes)    pm uninstall lightvibes.app >> "$LOG" 2>&1 ;;
+                    synesthesia)    pm uninstall dev.lemoyne.synesthesia >> "$LOG" 2>&1 ;;
                     eq-engine)      pm uninstall com.eqengine.app >> "$LOG" 2>&1 ;;
                 esac
             fi
@@ -590,12 +592,59 @@ install_suite_mod() {
     MODS_UPDATED=$((MODS_UPDATED + 1))
 }
 
+LEGACY_LV_DISABLED=0
+migrate_legacy_light_vibes() {
+    local vf="/data/hmgapi/persist/synesthesia" src="" sub="" f="" fn=""
+    if [ ! -d /data/hmgapi/mods/light-vibes ] && [ ! -d /data/nemesis/apps/hmgapi.light-vibes ]; then
+        return 0
+    fi
+    [ -f /data/hmgapi/mods/light-vibes/.disabled ] && LEGACY_LV_DISABLED=1
+    msg "Migrating legacy light-vibes to synesthesia (preserving presets and settings)"
+    if [ ! -f "$vf/active" ] && [ ! -d "$vf/settings" ] && [ ! -d /data/data/dev.lemoyne.synesthesia/files/settings ]; then
+        if [ -f /data/data/lightvibes.app/files/active ] || [ -d /data/data/lightvibes.app/files/settings ]; then
+            src="/data/data/lightvibes.app/files"
+        elif [ -f /data/hmgapi/persist/light-vibes/active ] || [ -d /data/hmgapi/persist/light-vibes/settings ]; then
+            src="/data/hmgapi/persist/light-vibes"
+        fi
+        if [ -n "$src" ]; then
+            mkdir -p "$vf" && chmod 700 "$vf" 2>/dev/null
+            [ -f "$src/active" ] && cat "$src/active" > "$vf/active" 2>/dev/null
+            for sub in settings presets overrides hidden; do
+                if [ -d "$src/$sub" ]; then
+                    mkdir -p "$vf/$sub"
+                    for f in "$src/$sub"/*; do
+                        [ -f "$f" ] || continue
+                        fn=${f##*/}
+                        case "$fn" in .*) continue ;; esac
+                        cat "$f" > "$vf/$sub/$fn" 2>/dev/null
+                    done
+                fi
+            done
+        fi
+    fi
+    if [ -f /data/hmgapi/logs/light-vibes/original_light ] && [ ! -f /data/hmgapi/logs/synesthesia/original_light ]; then
+        mkdir -p /data/hmgapi/logs/synesthesia
+        cat /data/hmgapi/logs/light-vibes/original_light > /data/hmgapi/logs/synesthesia/original_light 2>/dev/null
+    fi
+    if [ -d /data/hmgapi/mods/light-vibes ]; then
+        "$HMGAPID" engine remove light-vibes --from-nemesis >> "$LOG" 2>&1
+    fi
+    rm -rf /data/nemesis/apps/hmgapi.light-vibes 2>/dev/null
+    if [ "$(getprop sys.boot_completed)" = 1 ]; then
+        pm uninstall lightvibes.app >> "$LOG" 2>&1
+    fi
+}
+
 install_suite_mod 4  "Wireless CarPlay + Android Auto" wireless-carplay-aa "$USB/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip" "$SUITE_V2_UUID"
 install_suite_mod 5  "ADB over Wi-Fi / USB"            adb                 "$USB/HMGAPI/updates/02-adb.hmgapi.zip"                 "$VYSSE_UUID"
 install_suite_mod 6  "Android Auto DPI"                aa-dpi              "$USB/HMGAPI/updates/03-aa-dpi.hmgapi.zip"              "$SUITE_V2_UUID"
 install_suite_mod 7  "EV Routing for Android Auto"     egmp-aa-ev          "$USB/HMGAPI/updates/04-egmp-aa-ev.hmgapi.zip"          "$EGMP_UUID"
 install_suite_mod 8  "Comfort & Startup"               hmgapi-comfort      "$USB/HMGAPI/updates/05-hmgapi-comfort.hmgapi.zip"      "$SUITE_V2_UUID"
-install_suite_mod 9  "Light Vibes"                     light-vibes         "$USB/HMGAPI/updates/06-light-vibes.hmgapi.zip"         "$SUITE_UUID"
+migrate_legacy_light_vibes
+install_suite_mod 9  "Synesthesia"                     synesthesia         "$USB/HMGAPI/updates/06-synesthesia.hmgapi.zip"         "$SUITE_V2_UUID"
+if [ "$LEGACY_LV_DISABLED" = 1 ] && [ ! -f "$USB/HMGAPI/ENABLE_ALL" ] && [ -d /data/hmgapi/mods/synesthesia ]; then
+    : > /data/hmgapi/mods/synesthesia/.disabled
+fi
 install_suite_mod 10 "EQ Engine"                       eq-engine           "$USB/HMGAPI/updates/07-eq-engine.hmgapi.zip"           "$SUITE_V2_UUID"
 
 # Also install any extra drop-in HMG-API mod packages placed in HMGAPI/updates/*.zip

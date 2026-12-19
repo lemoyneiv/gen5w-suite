@@ -1,20 +1,20 @@
 #!/bin/sh
 # Build, test, sign, integration-verify, and package the complete Gen5W Suite:
 #
-#   ./build-suite.sh    build core + 7 mods + unified USB installers + standalone Comfort, Light Vibes & EQ Engine
+#   ./build-suite.sh    build core + 7 mods + unified USB installers + standalone Comfort, Synesthesia & EQ Engine
 #
 # Outputs in dist/:
 #   dist/gen5w-suite-v<ver>-usb.zip                 One-tap NEMESIS execute USB stick (recommended)
 #   dist/gen5w-suite-v<ver>-nemesis-store-usb.zip   Interactive NEMESIS USB Package Store stick (type=list)
 #   dist/gen5w-suite-v<ver>-hmgapi-updates-usb.zip  HMG-API Updates stick (HMGAPI/updates/*.zip)
-#   dist/standalone/*.zip                           Standalone Comfort (1.2.1), Light Vibes (0.7.0) & EQ Engine (0.8.5)
+#   dist/standalone/*.zip                           Standalone Comfort (1.2.2), Synesthesia (0.9.3) & EQ Engine (0.8.7)
 #   dist/mods/*.zip                                 Individual signed HMG-API + NEMESIS packages
 #   dist/SHA256SUMS                                 SHA-256 checksums
 set -e
 umask 022
 cd "$(dirname "$0")"
 SUITE_ROOT=$PWD
-SUITE_VER=1.1.44
+SUITE_VER=1.1.45
 
 if [ $# -gt 0 ]; then
     echo "usage: $0" >&2
@@ -168,8 +168,8 @@ PY
 }
 
 WIRELESS_SHA=f6a2be4e38df1728a1f6433be6244b2f9ecddc5a
-COMFORT_SHA=6a4e06c6e49190f47cfaeeb44452d0960fcb0130
-LIGHT_VIBES_SHA=dc0704927920e43882f84bc35ef87dbb6eeed9c6
+COMFORT_SHA=8e3b431c68ba25e74e7c73d371b15bc49ec7d4f0
+SYNESTHESIA_SHA=c1294285fa95510316c2db755472c4a1852065a5
 EQ_ENGINE_SHA=6066d382043917066bed16240673ff49cb5e4c73
 ADB_TAG=v1.0.1
 ADB_VER=1.0.1
@@ -177,15 +177,12 @@ ADB_UUID=7251ce71-a146-8a1e-958b-dbffc6af7359
 EGMP_TAG=v0.8.4
 EGMP_VER=0.8.4
 EGMP_UUID=839375d3-8aea-884a-a9e9-c79964fe5d88
-LEGACY_SUITE_UUID=28ad71e0-07c0-8e61-8bf3-380cc71f9280
 SUITE_V2_UUID=5aa22839-7070-8177-9660-14941b7463c5
-AADPI_REL_SHA=60ffccd21822a4334080329a4bdf4a30ffc82bb5b5d600f5aee2c68514866a17
-LIGHT_VIBES_REL_SHA=027724010e5ca198b086f5d49afb7d137efd40af6c3f3271dd2b30be4cc5e641
 
 fetch_upstream hmgapi-wireless-cp-aa https://github.com/lemoyneiv/hmgapi-wireless-cp-aa.git "$WIRELESS_SHA"
 fetch_upstream hmg-aa-dpi            https://github.com/eliotwass/hmg-aa-dpi.git           4222625d25e2776f926cf372ff3220fc3ec6d20c
 fetch_upstream hmgapi-comfort        https://github.com/lemoyneiv/hmgapi-comfort.git       "$COMFORT_SHA"
-fetch_upstream light-vibes           https://github.com/lemoyneiv/light-vibes.git          "$LIGHT_VIBES_SHA"
+fetch_upstream hmgapi-synesthesia    https://github.com/lemoyneiv/hmgapi-synesthesia.git   "$SYNESTHESIA_SHA"
 fetch_upstream tinyalsa              https://github.com/tinyalsa/tinyalsa.git              a7cd26a17fe2add2ff38d2f281ed0b919187a068
 fetch_upstream Gen5W-EQ-Engine       https://github.com/alexkozler/Gen5W-EQ-Engine.git     "$EQ_ENGINE_SHA"
 
@@ -204,18 +201,6 @@ fetch_release_asset AwsomeFox/egmp-aa-ev-hmg-api "$EGMP_TAG" "egmp-aa-ev-${EGMP_
 fetch_release_asset AwsomeFox/egmp-aa-ev-hmg-api "$EGMP_TAG" "egmp-aa-ev-${EGMP_VER}-nemesis-package.zip" \
     b75b72c944adea5ac81b43192136056b8a590f98f1e52d9c08a99c87677c87ea \
     "$REL_CACHE/egmp/egmp-aa-ev-${EGMP_VER}-nemesis-package.zip"
-fetch_release_asset lemoyneiv/hmgapi-comfort v1.2.1 hmgapi-comfort-v1.2.1.zip \
-    b8a674ffdbe418ca5f9d698269fed1848f55c212b439ad13f7a9055a18db4e15 \
-    "$REL_CACHE/comfort/hmgapi-comfort-v1.2.1.zip"
-fetch_release_asset lemoyneiv/hmgapi-comfort v1.2.1 hmgapi-comfort-v1.2.1-hmgapi-usb.zip \
-    21bd0d672342767bb26d0c8d993ed0426ddd8289abc2a622c68eba73656bf017 \
-    "$REL_CACHE/comfort/hmgapi-comfort-v1.2.1-hmgapi-usb.zip"
-fetch_release_asset lemoyneiv/hmgapi-comfort v1.2.1 hmgapi-comfort-v1.2.1-nemesis-package.zip \
-    4e14f27376578b5df625d07f3d66bc33e6c2d27c0ddabc870b7ed6f01095cdbd \
-    "$REL_CACHE/comfort/hmgapi-comfort-v1.2.1-nemesis-package.zip"
-fetch_release_asset lemoyneiv/hmgapi-comfort v1.2.1 hmgapi-comfort-v1.2.1-nemesis-usb.zip \
-    5f86cd745801006afaeb56d132f48c7ba20bdf25d7dea5fc56f16554f48a1dfe \
-    "$REL_CACHE/comfort/hmgapi-comfort-v1.2.1-nemesis-usb.zip"
 
 WORK_SRC="$SUITE_ROOT/out/work-src"
 rm -rf "$SUITE_ROOT/out" "$SUITE_ROOT/dist"
@@ -232,13 +217,13 @@ prepare_copy() {
 prepare_copy hmgapi-wireless-cp-aa "$WIRELESS_SHA"
 prepare_copy hmg-aa-dpi            4222625d25e2776f926cf372ff3220fc3ec6d20c
 prepare_copy hmgapi-comfort        "$COMFORT_SHA"
-prepare_copy light-vibes           "$LIGHT_VIBES_SHA"
+prepare_copy hmgapi-synesthesia    "$SYNESTHESIA_SHA"
 prepare_copy Gen5W-EQ-Engine       "$EQ_ENGINE_SHA"
 
-mkdir -p "$WORK_SRC/light-vibes/third_party"
-cp -a "$CACHE_DIR/tinyalsa" "$WORK_SRC/light-vibes/third_party/tinyalsa"
-git -C "$WORK_SRC/light-vibes/third_party/tinyalsa" checkout -qf a7cd26a17fe2add2ff38d2f281ed0b919187a068
-git -C "$WORK_SRC/light-vibes/third_party/tinyalsa" clean -fdx >/dev/null
+mkdir -p "$WORK_SRC/hmgapi-synesthesia/third_party"
+cp -a "$CACHE_DIR/tinyalsa" "$WORK_SRC/hmgapi-synesthesia/third_party/tinyalsa"
+git -C "$WORK_SRC/hmgapi-synesthesia/third_party/tinyalsa" checkout -qf a7cd26a17fe2add2ff38d2f281ed0b919187a068
+git -C "$WORK_SRC/hmgapi-synesthesia/third_party/tinyalsa" clean -fdx >/dev/null
 
 echo ""
 echo "=================================================================="
@@ -348,10 +333,10 @@ cp "$COMFORT_STANDALONE_NEM_USB" "$SUITE_ROOT/dist/standalone/hmgapi-comfort-v${
 
 echo ""
 echo "=================================================================="
-echo " STEP 6b: Building, Testing & Signing light-vibes 0.7.0 (intense-effects)"
+echo " STEP 6b: Building, Testing & Signing synesthesia (hmgapi-synesthesia)"
 echo "=================================================================="
 (
-    cd "$WORK_SRC/light-vibes"
+    cd "$WORK_SRC/hmgapi-synesthesia"
     python3 "$HMGAPI_SDK/bin/check-points.py" mod
     sh "$HMGAPI_SDK/bin/check-scripts.sh" mod
     ZIG_WRAP_DIR="$PWD/out/zig-bin"
@@ -363,20 +348,14 @@ echo "=================================================================="
     fi
     ANDROID_HOME="$ANDROID_HOME" HMGAPI_KEY="$HMGAPI_KEY" HMGAPI_DIR="$HMGAPI" bash ./build.sh test
 )
-LVVER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$WORK_SRC/light-vibes/mod/mod.json")
-LV_HMG="$WORK_SRC/light-vibes/dist/light-vibes-v${LVVER}.hmgapi.zip"
-LV_NEM="$WORK_SRC/light-vibes/dist/light-vibes-v${LVVER}-nemesis-package.zip"
-if [ -f "$REL_CACHE/suite-signed/light-vibes-v${LVVER}.hmgapi.zip" ] && \
-   echo "${LIGHT_VIBES_REL_SHA}  $REL_CACHE/suite-signed/light-vibes-v${LVVER}.hmgapi.zip" | sha256sum -c - >/dev/null 2>&1; then
-    verify_official_mod "$REL_CACHE/suite-signed/light-vibes-v${LVVER}.hmgapi.zip" "$LEGACY_SUITE_UUID"
-    LV_HMG="$REL_CACHE/suite-signed/light-vibes-v${LVVER}.hmgapi.zip"
-    LV_NEM="$REL_CACHE/suite-signed/light-vibes-v${LVVER}-nemesis-package.zip"
-fi
-cp "$LV_HMG" "$SUITE_ROOT/dist/mods/light-vibes-v${LVVER}.hmgapi.zip"
-cp "$LV_NEM" "$SUITE_ROOT/dist/mods/light-vibes-v${LVVER}-nemesis-package.zip"
-wrap_standalone_usb "light-vibes" "$LVVER" "$LV_HMG" "$LV_NEM" "$SUITE_ROOT/dist/standalone"
+SYNVER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$WORK_SRC/hmgapi-synesthesia/mod/mod.json")
+SYN_HMG="$WORK_SRC/hmgapi-synesthesia/dist/synesthesia-v${SYNVER}.hmgapi.zip"
+SYN_NEM="$WORK_SRC/hmgapi-synesthesia/dist/synesthesia-v${SYNVER}-nemesis-package.zip"
+cp "$SYN_HMG" "$SUITE_ROOT/dist/mods/synesthesia-v${SYNVER}.hmgapi.zip"
+cp "$SYN_NEM" "$SUITE_ROOT/dist/mods/synesthesia-v${SYNVER}-nemesis-package.zip"
+wrap_standalone_usb "synesthesia" "$SYNVER" "$SYN_HMG" "$SYN_NEM" "$SUITE_ROOT/dist/standalone"
 
-EQVER=0.8.6
+EQVER=0.8.7
 echo ""
 echo "=================================================================="
 echo " STEP 6c: Building, Testing & Signing eq-engine ${EQVER} (Gen5W-EQ-Engine)"
@@ -415,7 +394,7 @@ for d in "$STAGE_EXEC" "$STAGE_LIST" "$STAGE_UPD"; do
     cp "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0.hmgapi.zip"              "$d/HMGAPI/updates/03-aa-dpi.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/egmp-aa-ev-v${EGMP_VER}.hmgapi.zip"    "$d/HMGAPI/updates/04-egmp-aa-ev.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/hmgapi-comfort-v${CVER}.hmgapi.zip"    "$d/HMGAPI/updates/05-hmgapi-comfort.hmgapi.zip"
-    cp "$SUITE_ROOT/dist/mods/light-vibes-v${LVVER}.hmgapi.zip"      "$d/HMGAPI/updates/06-light-vibes.hmgapi.zip"
+    cp "$SUITE_ROOT/dist/mods/synesthesia-v${SYNVER}.hmgapi.zip"     "$d/HMGAPI/updates/06-synesthesia.hmgapi.zip"
     cp "$SUITE_ROOT/dist/mods/eq-engine-v${EQVER}.hmgapi.zip"        "$d/HMGAPI/updates/07-eq-engine.hmgapi.zip"
 done
 
@@ -427,7 +406,7 @@ for d in "$STAGE_EXEC" "$STAGE_LIST"; do
     cp "$SUITE_ROOT/dist/mods/aa-dpi-v0.3.0-nemesis-package.zip"              "$d/packages/hmgapi.aa-dpi.zip"
     cp "$SUITE_ROOT/dist/mods/egmp-aa-ev-v${EGMP_VER}-nemesis-package.zip"    "$d/packages/hmgapi.egmp-aa-ev.zip"
     cp "$SUITE_ROOT/dist/mods/hmgapi-comfort-v${CVER}-nemesis-package.zip"    "$d/packages/hmgapi.hmgapi-comfort.zip"
-    cp "$SUITE_ROOT/dist/mods/light-vibes-v${LVVER}-nemesis-package.zip"      "$d/packages/hmgapi.light-vibes.zip"
+    cp "$SUITE_ROOT/dist/mods/synesthesia-v${SYNVER}-nemesis-package.zip"     "$d/packages/hmgapi.synesthesia.zip"
     cp "$SUITE_ROOT/dist/mods/eq-engine-v${EQVER}-nemesis-package.zip"        "$d/packages/hmgapi.eq-engine.zip"
 done
 
@@ -507,9 +486,9 @@ short-desc=Multi-tier auto seat/wheel heat + ventilation & instant welcome dismi
 published=${TODAY}
 
 [package.6]
-path=packages/hmgapi.light-vibes.zip
-name=Light Vibes (${LVVER} Intense Effects)
-short-desc=Music & speed reactive ambient lighting for Gen5W
+path=packages/hmgapi.synesthesia.zip
+name=Synesthesia (${SYNVER})
+short-desc=Music & speed reactive ambient lighting for Gen5W (replaces Light Vibes)
 published=${TODAY}
 
 [package.7]
@@ -526,10 +505,9 @@ echo "=================================================================="
 for _vz in "$STAGE_EXEC/HMGAPI/updates"/*.hmgapi.zip; do
     [ -f "$_vz" ] || continue
     case "${_vz##*/}" in
-        02-adb.hmgapi.zip)         _eu="$VYSSE_UUID" ;;
-        04-egmp-aa-ev.hmgapi.zip)  _eu="$EGMP_UUID" ;;
-        06-light-vibes.hmgapi.zip) _eu="$LEGACY_SUITE_UUID" ;;
-        *)                         _eu="$SUITE_V2_UUID" ;;
+        02-adb.hmgapi.zip)        _eu="$ADB_UUID" ;;
+        04-egmp-aa-ev.hmgapi.zip) _eu="$EGMP_UUID" ;;
+        *)                        _eu="$SUITE_V2_UUID" ;;
     esac
     python3 "$SUITE_ROOT/tools/verify-mod-release.py" "$_vz" --expected-uuid "$_eu" --engine-jar "$HMGAPI_SDK/lib/hmgapi-engine.jar"
 done

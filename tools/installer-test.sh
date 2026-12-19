@@ -106,9 +106,14 @@ printf '{"uuid": "839375d3-8aea-884a-a9e9-c79964fe5d88"}\n' > "$R/data/hmgapi/mo
 printf '{"uuid": "28ad71e0-07c0-8e61-8bf3-380cc71f9280"}\n' > "$R/data/hmgapi/mods/hmgapi-comfort/META-HMGAPI/manifest.json"
 printf '{"heat_high_f": 28, "wheel_enabled": true}\n' > "$R/data/hmgapi/settings/hmgapi-comfort.json"
 
+mkdir -p "$R/data/hmgapi/mods/light-vibes" "$R/data/data/lightvibes.app/files/settings" "$R/data/hmgapi/logs/light-vibes" "$R/data/nemesis/apps/hmgapi.light-vibes"
+printf 'b:synesthesia\n' > "$R/data/data/lightvibes.app/files/active"
+printf 'duet\n' > "$R/data/data/lightvibes.app/files/settings/mode"
+printf '1 2 3 4 5 0 1\n' > "$R/data/hmgapi/logs/light-vibes/original_light"
+
 # Stub USB files and head-unit binaries (nemesis, hmgapid, getprop, pm, am, reboot, sync)
 : > "$USB/packages/hmgapi.zip"
-for m in 01-wireless-carplay-aa 02-adb 03-aa-dpi 04-egmp-aa-ev 05-hmgapi-comfort 06-light-vibes 07-eq-engine; do
+for m in 01-wireless-carplay-aa 02-adb 03-aa-dpi 04-egmp-aa-ev 05-hmgapi-comfort 06-synesthesia 07-eq-engine; do
     : > "$USB/HMGAPI/updates/$m.hmgapi.zip"
 done
 
@@ -137,6 +142,9 @@ if [ "\$1" = "vehicle" ] && [ "\$2" = "gear.park" ]; then
     exit 0
 fi
 echo "hmgapid \$*" >> "$T/events.log"
+if [ "\$1" = "engine" ] && [ "\$2" = "remove" ] && [ -n "\$3" ]; then
+    rm -rf "$R/data/hmgapi/mods/\$3"
+fi
 exit 0
 EOF
 chmod 755 "$R/system/bin/hmgapid"
@@ -230,7 +238,11 @@ has "seeded allow ble on once" "hmgapid allow ble on" "$EVENTS"
 has "passed HMGAPI_WITH_NEMESIS=1 to core packages/hmgapi.zip install" "nemesis-env [with_nemesis=1] install" "$EVENTS"
 has "did NOT export global HMGAPI_WITH_NEMESIS=1 on uninstalls" "nemesis-env [with_nemesis=unset] uninstall" "$EVENTS"
 has "passed --gear-unknown-ok to hmgapid engine apply" "hmgapid engine apply --gear-unknown-ok" "$EVENTS"
-has "installed 06-light-vibes.hmgapi.zip" "06-light-vibes.hmgapi.zip" "$EVENTS"
+has "migrated legacy light-vibes via engine remove" "hmgapid engine remove light-vibes --from-nemesis" "$EVENTS"
+has "uninstalled legacy lightvibes.app APK on migration" "pm-uninstall lightvibes.app" "$EVENTS"
+check "migrated light-vibes active preset into synesthesia vault" "b:synesthesia" "$(cat "$R/data/hmgapi/persist/synesthesia/active" 2>/dev/null)"
+check "migrated light-vibes original_light into synesthesia logs" "1 2 3 4 5 0 1" "$(cat "$R/data/hmgapi/logs/synesthesia/original_light" 2>/dev/null)"
+has "installed 06-synesthesia.hmgapi.zip" "06-synesthesia.hmgapi.zip" "$EVENTS"
 has "installed 07-eq-engine.hmgapi.zip" "07-eq-engine.hmgapi.zip" "$EVENTS"
 
 has "restored EQ Engine current.txt across standalone eqengine wipe" \
@@ -292,13 +304,13 @@ rm -f "$USB/HMGAPI/RESET_SETTINGS"
 # Verify full-suite HMG-API 2.0 ProgressActivity file & launch behavior, plus fast incremental skip logic
 pv() { while IFS="=" read -r k v; do [ "$k" = "$1" ] && { echo "$v"; return; }; done < "$R/data/hmgapi/public/progress"; }
 check "ProgressActivity completed at step 12 of 12 with owner restart" \
-    "done|12|12|owner|Gen5W Suite v1.1.44 installed" \
+    "done|12|12|owner|Gen5W Suite v1.1.45 installed" \
     "$(pv state)|$(pv step)|$(pv steps)|$(pv restart)|$(pv title)"
 has "launched hmgapi.app/.ProgressActivity in Park" "am start -n hmgapi.app/.ProgressActivity" "$(cat "$T/events.log")"
 check "wrote both suite-install.log and install.log on USB" "yes" \
     "$([ -s "$USB/HMGAPI/suite-install.log" ] && [ -s "$USB/HMGAPI/install.log" ] && echo yes || echo no)"
 
-# Populate CORE_STAMP, MOD_STAMPS, map-check.json, and settings/allow/* to simulate an installed v1.1.44 unit,
+# Populate CORE_STAMP, MOD_STAMPS, map-check.json, and settings/allow/* to simulate an installed v1.1.45 unit,
 # then mutate ONLY wireless-carplay-aa's stamp so 1 mod updates while Core + 6 unchanged mods + verify-map + allow are skipped!
 mkdir -p "$R/system/lib" "$R/system/framework" "$R/data/hmgapi/state" "$R/data/hmgapi/settings/allow"
 for f in "$R/system/bin/lpatch" "$R/system/bin/app_process" "$R/system/lib/libhmgapi_hook.so" "$R/system/framework/hmgapi-hook.jar"; do
@@ -327,7 +339,7 @@ for pair in \
     "aa-dpi:5aa22839-7070-8177-9660-14941b7463c5" \
     "egmp-aa-ev:839375d3-8aea-884a-a9e9-c79964fe5d88" \
     "hmgapi-comfort:5aa22839-7070-8177-9660-14941b7463c5" \
-    "light-vibes:28ad71e0-07c0-8e61-8bf3-380cc71f9280" \
+    "synesthesia:5aa22839-7070-8177-9660-14941b7463c5" \
     "eq-engine:5aa22839-7070-8177-9660-14941b7463c5"
 do
     mid=${pair%%:*}
@@ -353,7 +365,7 @@ hasnt "incremental run skipped unchanged adb" "02-adb.hmgapi.zip" "$INC_EVENTS"
 hasnt "incremental run skipped unchanged aa-dpi" "03-aa-dpi.hmgapi.zip" "$INC_EVENTS"
 hasnt "incremental run skipped unchanged egmp-aa-ev" "04-egmp-aa-ev.hmgapi.zip" "$INC_EVENTS"
 hasnt "incremental run skipped unchanged hmgapi-comfort" "05-hmgapi-comfort.hmgapi.zip" "$INC_EVENTS"
-hasnt "incremental run skipped unchanged light-vibes" "06-light-vibes.hmgapi.zip" "$INC_EVENTS"
+hasnt "incremental run skipped unchanged synesthesia" "06-synesthesia.hmgapi.zip" "$INC_EVENTS"
 hasnt "incremental run skipped unchanged eq-engine" "07-eq-engine.hmgapi.zip" "$INC_EVENTS"
 has "incremental run still executed single engine apply" "hmgapid engine apply --gear-unknown-ok" "$INC_EVENTS"
 check "ProgressActivity result reports unchanged Core + 1 updated, 6 unchanged mods" \

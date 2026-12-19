@@ -24,8 +24,8 @@ builds directly from its standalone `lemoyneiv/hmgapi-comfort` repository):
        (`connectWirelessSession` / `restartBonjour` + `Bridge.ensureHotspot(null)`).
   2. aa-dpi (0.3.0):
      - nemesis_conflicts: ["aa.dpi"], defaults (dpi=200, tap_limit=false, video_window=6).
-  3. light-vibes (0.7.0):
-     - models="any" in NEMESIS.data + Linux Android SDK fallback.
+  3. hmgapi-synesthesia (0.9.3):
+     - Metadata verification (id=synesthesia, version=0.9.3); repo ships models="any" & SDK fallback natively.
 """
 
 import argparse
@@ -949,33 +949,14 @@ def patch_aa_dpi(repo: Path) -> None:
     _adapt_engine_test_for_standalone_wireless(repo / "hmgapi-mod/test/engine-test.sh")
 
 
-def patch_light_vibes(repo: Path) -> None:
+def patch_synesthesia(repo: Path) -> None:
     if not (repo / "build.sh").exists():
         return
-    print("== Preparing light-vibes 0.7.0")
+    print("== Preparing synesthesia 0.9.3")
     mod_path = repo / "mod/mod.json"
     mod = json.loads(mod_path.read_text(encoding="utf-8"))
-    assert mod["version"] == "0.7.0", f"Expected light-vibes 0.7.0, got {mod.get('version')}"
-    add_coauthor(mod)
-    mod["repo"] = "https://github.com/lemoyneiv/light-vibes"
-    write_json(mod_path, mod)
-
-    replace_exact(
-        repo / "build.sh",
-        "ANDROID_JAR=$SDK/platforms/android-19/android.jar",
-        'if [ -f "$SDK/platforms/android-19/android.jar" ]; then ANDROID_JAR=$SDK/platforms/android-19/android.jar\n'
-        'else ANDROID_JAR=$(ls "$SDK"/platforms/android-*/android.jar | sort -V | tail -1); fi',
-        "light-vibes ANDROID_JAR fallback",
-    )
-
-    # Keep models="any" in NEMESIS.data (matching HMG-API's mknemesismod.sh) so standalone
-    # NEMESIS USB install works on US Hyundai Ioniq 5 units where /system/onebin is "USA"
-    replace_exact(
-        repo / "tools/sign.py",
-        'TESTED_MODELS = "cvev_us,sg2ev_us,neev_us,neev23_us,neev23se_us,ceev_us"',
-        'TESTED_MODELS = "any"',
-        "light-vibes TESTED_MODELS",
-    )
+    assert mod.get("id") == "synesthesia", f"Expected synesthesia mod id, got {mod.get('id')}"
+    assert mod.get("version") == "0.9.3", f"Expected synesthesia 0.9.3, got {mod.get('version')}"
 
 
 def main() -> int:
@@ -988,7 +969,7 @@ def main() -> int:
 
     patch_wireless(w / "hmgapi-wireless-cp-aa", hmgapi_dir)
     patch_aa_dpi(w / "hmg-aa-dpi")
-    patch_light_vibes(w / "light-vibes")
+    patch_synesthesia(w / "hmgapi-synesthesia")
     if (w / "Gen5W-EQ-Engine").exists():
         from prepare_eq_engine import prepare_eq_engine
         prepare_eq_engine(w / "Gen5W-EQ-Engine", hmgapi_dir)

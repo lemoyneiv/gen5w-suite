@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.8.6) from
+prepare_eq_engine.py - Prepares hardened HMG-API `eq-engine` (0.8.7) from
 `alexkozler/Gen5W-EQ-Engine` @ `6066d38` (`v0.8.5`) for inclusion in `Gen5W-Suite`:
 
 1. Native Gen5W Home Screen launcher tile (`icons/icon*.png` via `mkicon.sh`) +
@@ -184,13 +184,13 @@ def patch_native_and_app(repo: Path) -> None:
         "CarPlayEq.java tmpfs paths",
     )
 
-    # 3. app/src/com/eqengine/app/MainActivity.java: bump VERSION 0.8.5 -> 0.8.6 & read /dev/eqengine
+    # 3. app/src/com/eqengine/app/MainActivity.java: bump VERSION 0.8.5 -> 0.8.7 & read /dev/eqengine
     main_java = repo / "app/src/com/eqengine/app/MainActivity.java"
     replace_exact(
         main_java,
         '    static final String VERSION = "0.8.5";',
-        '    static final String VERSION = "0.8.6";',
-        "MainActivity.java VERSION 0.8.6",
+        '    static final String VERSION = "0.8.7";',
+        "MainActivity.java VERSION 0.8.7",
     )
     replace_exact(
         main_java,
@@ -227,13 +227,13 @@ def patch_native_and_app(repo: Path) -> None:
         "Root.java nemesis binary fallback",
     )
 
-    # 5. app/AndroidManifest.xml: bump 0.8.5 (36) -> 0.8.6 (37) + add app icon + DEFAULT & LAUNCHER categories
+    # 5. app/AndroidManifest.xml: bump 0.8.5 (36) -> 0.8.7 (38) + add app icon + DEFAULT & LAUNCHER categories
     manifest = repo / "app/AndroidManifest.xml"
     replace_exact(
         manifest,
         '    android:versionCode="36"\n    android:versionName="0.8.5">',
-        '    android:versionCode="37"\n    android:versionName="0.8.6">',
-        "AndroidManifest.xml version 0.8.6 (versionCode 37)",
+        '    android:versionCode="38"\n    android:versionName="0.8.7">',
+        "AndroidManifest.xml version 0.8.7 (versionCode 38)",
     )
     replace_exact(
         manifest,
@@ -272,15 +272,15 @@ def patch_native_and_app(repo: Path) -> None:
     replace_exact(
         nemesis_data,
         "package-version=0.8.5",
-        "package-version=0.8.6",
-        "pkg/NEMESIS.data package-version=0.8.6",
+        "package-version=0.8.7",
+        "pkg/NEMESIS.data package-version=0.8.7",
     )
 
 
 def patch_act_sh(repo: Path) -> None:
     act = repo / "pkg/bin/act.sh"
 
-    replace_exact(act, "VER=0.8.5", "VER=0.8.6", "act.sh VER=0.8.6")
+    replace_exact(act, "VER=0.8.5", "VER=0.8.7", "act.sh VER=0.8.7")
 
     # 1. Configure RAM tmpfs /dev/eqengine for AF_F, HOLD_D, HAL_TMP, CPW_D, SHARE_D
     replace_exact(
@@ -584,7 +584,7 @@ def patch_act_sh(repo: Path) -> None:
 def patch_boot_sh(repo: Path) -> None:
     boot = repo / "pkg/bin/boot.sh"
 
-    replace_exact(boot, "VER=0.8.5", "VER=0.8.6", "boot.sh VER=0.8.6")
+    replace_exact(boot, "VER=0.8.5", "VER=0.8.7", "boot.sh VER=0.8.7")
 
     # 1. Configure RAM tmpfs, minimal pre-mount MOD_DIR staging (<5ms), BUILD_PROP + FW_STAMP, HMGAPID, and CAP_MAX
     replace_exact(
@@ -1268,7 +1268,7 @@ def patch_boot_sh(repo: Path) -> None:
         '        if [ $SILENT_DORMANT = 1 ]; then\n'
         '            SILENT_DORMANT=0\n'
         '            RESUME_KICK=1\n'
-        '            if [ $RESUME_DELAY -gt 0 ] && [ "$LAST_VP" != delay_mode ] && { [ $SVC_STARTED = 1 ] || [ $NOW -ge 25 ]; }; then\n'
+        '            if [ $RESUME_DELAY -gt 0 ] && [ "$LAST_VP" != delay_mode ] && [ $SVC_STARTED = 1 ]; then\n'
         '                RESUME_PENDING=1\n'
         '                RESUME_AT=$NOW\n'
         '                event "cabin active: deferring EQ Engine audio monitoring ${RESUME_DELAY}s"\n'
@@ -1386,7 +1386,7 @@ def create_hmgapi_mod_scaffold(repo: Path, hmgapi_dir: Path) -> None:
     mod_json = {
         "id": "eq-engine",
         "name": "EQ Engine",
-        "version": "0.8.6",
+        "version": "0.8.7",
         "hmgapi": ">=1.1.1",
         "authors": ["alexkozler", "lemoyneiv"],
         "license": "GPL-2.0-only",
@@ -1537,7 +1537,7 @@ chmod 755 "$HERE/eq-engine/bin/"* "$HERE/eq-engine/open.sh"
 
 # Deterministic mod_stamp across staged payload so boot.sh fast-paths normal boots in <15ms
 STAMP=$(cd "$HERE/eq-engine" && sha256sum lib/*.so conf/* bin/* | sha256sum | cut -d' ' -f1)
-echo "0.8.6-$STAMP" > "$HERE/eq-engine/lib/mod_stamp"
+echo "0.8.7-$STAMP" > "$HERE/eq-engine/lib/mod_stamp"
 
 echo "== 3. Running EQ Engine ASan/UBSan C filter, VHQ resampler, CarPlay watch & shell suites =="
 export ASAN_OPTIONS=detect_leaks=0
@@ -1549,7 +1549,7 @@ sh "$HERE/native/cpwtest/run.sh"
 EQE_CAR="$HERE/car-files" bash "$HERE/tests/boot/run.sh" dash
 sh "$HERE/test-hmgapi.sh"
 
-echo "== 4. Checking HMG-API points, head-unit shell commands & signing eq-engine 0.8.6 =="
+echo "== 4. Checking HMG-API points, head-unit shell commands & signing eq-engine 0.8.7 =="
 python3 "$HMGAPI_SDK/bin/check-points.py" "$HERE/eq-engine"
 sh "$HMGAPI_SDK/bin/check-scripts.sh" "$HERE/eq-engine"
 PKG_OUT=$(OUT="$HERE/out" sh "$HMGAPI_SDK/bin/mkmodpkg.sh" "$HERE/eq-engine" "$HMGAPI_KEY")
@@ -1558,9 +1558,9 @@ SIGNED_ZIP=$(echo "$PKG_OUT" | tail -1)
 OUT="$HERE/out" sh "$HMGAPI_SDK/bin/mknemesismod.sh" "$SIGNED_ZIP"
 
 mkdir -p "$HERE/dist"
-cp "$SIGNED_ZIP" "$HERE/dist/eq-engine-v0.8.6.hmgapi.zip"
-cp "$HERE/out/dist/eq-engine-0.8.6-nemesis-package.zip" "$HERE/dist/eq-engine-v0.8.6-nemesis-package.zip"
-python3 - "$HERE/eq-engine/open.sh" "$HERE/dist/eq-engine-v0.8.6-nemesis-package.zip" <<'PY'
+cp "$SIGNED_ZIP" "$HERE/dist/eq-engine-v0.8.7.hmgapi.zip"
+cp "$HERE/out/dist/eq-engine-0.8.7-nemesis-package.zip" "$HERE/dist/eq-engine-v0.8.7-nemesis-package.zip"
+python3 - "$HERE/eq-engine/open.sh" "$HERE/dist/eq-engine-v0.8.7-nemesis-package.zip" <<'PY'
 import sys, zipfile
 open_bytes = open(sys.argv[1], "rb").read()
 pkg = sys.argv[2]
@@ -1595,7 +1595,7 @@ for ic in icon.png icon_night.png icon_disabled.png icon_disabled_night.png; do
     check "eq-engine launcher tile $ic exists" yes "$(test -f "$M/icons/$ic" && echo yes || echo no)"
 done
 DEX_STRINGS=$(unzip -p "$M/app/EQEngine.apk" classes.dex | strings)
-has "EQEngine.apk embeds version 0.8.6" "0.8.6" "$DEX_STRINGS"
+has "EQEngine.apk embeds version 0.8.7" "0.8.7" "$DEX_STRINGS"
 has "EQEngine.apk includes VolumeWatch loudness listener" "VolumeWatch" "$DEX_STRINGS"
 has "EQEngine.apk uses tmpfs /dev/eqengine/cpw/live.bin" "/dev/eqengine/cpw/live.bin" "$DEX_STRINGS"
 has "EQEngine.apk uses tmpfs /dev/eqengine/share/cp_eq.bin" "/dev/eqengine/share/cp_eq.bin" "$DEX_STRINGS"
@@ -1724,7 +1724,7 @@ while [ $i -lt 50 ] && ! grep -q "silent parked wake detected" "$SROOT/data/eqen
     i=$((i + 1))
 done
 has "silent parked wake logged dormancy" "silent parked wake detected" "$(cat "$SROOT/data/eqengine/state/events.log")"
-has "boot.sh wrote version=0.8.6 in status" "version=0.8.6" "$(cat "$SROOT/data/eqengine/state/status")"
+has "boot.sh wrote version=0.8.7 in status" "version=0.8.7" "$(cat "$SROOT/data/eqengine/state/status")"
 check "silent parked wake did NOT start EqService" "no" "$(test -f "$T/am.log" && echo yes || echo no)"
 check "silent parked wake did NOT start 48 kHz keeper" "no" "$(test -f "$T/keeper.log" && echo yes || echo no)"
 check "silent parked wake did NOT start logcat" "no" "$(test -f "$T/logcat.log" && echo yes || echo no)"
@@ -1735,7 +1735,7 @@ echo "6.00 2.00" > "$SROOT/proc/uptime"
 : > "$SROOT/dev/.hmgapi-proj-faststart"
 printf 'power delay_mode\\ndoors.closed 0\\n' > "$T/veh.txt"
 i=0
-while [ $i -lt 80 ] && ! grep -q "Android has started; starting the EQ service" "$SROOT/data/eqengine/state/events.log" 2>/dev/null; do
+while [ $i -lt 80 ] && { ! grep -q "Android has started; starting the EQ service" "$SROOT/data/eqengine/state/events.log" 2>/dev/null || [ ! -f "$T/keeper.log" ]; }; do
     /bin/sleep 0.03
     i=$((i + 1))
 done
@@ -1833,16 +1833,38 @@ check "power=adm with pcm2p RUNNING did NOT start 48 kHz keeper" "no" "$(test -f
 
 printf 'power on\\ndoors.closed 1\\n' > "$T/veh.txt"
 i=0
-while [ $i -lt 60 ] && [ ! -f "$T/keeper.log" ]; do
+while [ $i -lt 60 ] && { [ ! -f "$T/keeper.log" ] || [ ! -f "$T/am.log" ]; }; do
     /bin/sleep 0.02
     i=$((i + 1))
 done
-has "EQE_RESUME_DELAY logged 6s projection settle deferral on adm -> on" \\
+check "first cold/remote-start adm -> on (SVC_STARTED=0, uptime=30s) did NOT defer EqService/keeper" \\
+    "no" "$(grep -q 'deferring EQ Engine audio monitoring' "$SROOT/data/eqengine/state/events.log" && echo yes || echo no)"
+has "first adm -> on (SVC_STARTED=0) resumed monitoring immediately" \\
+    "cabin active: resuming EQ Engine audio monitoring" "$(cat "$SROOT/data/eqengine/state/events.log")"
+has "first adm -> on (SVC_STARTED=0) started 48 kHz keeper" "keeper" "$(cat "$T/keeper.log" 2>/dev/null)"
+rm -rf "$SROOT/proc/asound"
+
+# Now SVC_STARTED=1: drop back into power=adm dormancy (silent, parked=1), then wake to power=on -> MUST defer 6s!
+rm -f "$SROOT/data/eqengine/state/events.log"
+printf 'power adm\\nparked 1\\ndoors.closed 1\\n' > "$T/veh.txt"
+i=0
+while [ $i -lt 60 ] && ! grep -q "silent parked wake detected" "$SROOT/data/eqengine/state/events.log" 2>/dev/null; do
+    /bin/sleep 0.02
+    i=$((i + 1))
+done
+has "SVC_STARTED=1 re-entered dormancy on power=adm" "silent parked wake detected" "$(cat "$SROOT/data/eqengine/state/events.log")"
+rm -f "$T/keeper.log"
+printf 'power on\\ndoors.closed 1\\n' > "$T/veh.txt"
+i=0
+while [ $i -lt 80 ] && [ ! -f "$T/keeper.log" ]; do
+    /bin/sleep 0.02
+    i=$((i + 1))
+done
+has "EQE_RESUME_DELAY logged 6s projection settle deferral on adm -> on after SVC_STARTED=1" \\
     "cabin active: deferring EQ Engine audio monitoring 6s" "$(cat "$SROOT/data/eqengine/state/events.log")"
 has "EQE_RESUME_DELAY resumed monitoring after 6s settle window" \\
     "cabin active: resuming EQ Engine audio monitoring" "$(cat "$SROOT/data/eqengine/state/events.log")"
 has "EQE_RESUME_DELAY started 48 kHz keeper after settle window" "keeper" "$(cat "$T/keeper.log" 2>/dev/null)"
-rm -rf "$SROOT/proc/asound"
 
 : > "$SROOT/mod_disabled"
 kill -TERM "$BPID"
@@ -1906,7 +1928,7 @@ wait "$BPID" 2>/dev/null || true
 has "post-update Boot #1 fast-mounted BEFORE syncing act.sh and with ZERO pre-mount md5 forks" \\
     "mount_md5_before=0 act_before=no target=$SROOT/stock-farm/etc/audio_effects.conf" "$(cat "$T/mount_fast.log")"
 check "post-update Boot #1 synced act.sh right after fast-mount" "yes" "$(test -x "$SROOT/data/eqengine/bin/act.sh" && echo yes || echo no)"
-check "post-update Boot #1 updated mod_stamp to 0.8.6" "$(cat "$M/lib/mod_stamp")" "$(cat "$SROOT/data/eqengine/state/mod_stamp")"
+check "post-update Boot #1 updated mod_stamp to 0.8.7" "$(cat "$M/lib/mod_stamp")" "$(cat "$SROOT/data/eqengine/state/mod_stamp")"
 
 "$T/stubs/umount" "$SROOT/stock-farm/etc/audio_effects.conf"
 rm -f "$SROOT/system/etc/audio_effects.conf"
@@ -2041,7 +2063,7 @@ def patch_boot_test_speedup(repo: Path) -> None:
 
 
 def prepare_eq_engine(repo: Path, hmgapi_dir: Path) -> None:
-    print("== Preparing eq-engine 0.8.6 (on alexkozler/Gen5W-EQ-Engine @ 6066d38)")
+    print("== Preparing eq-engine 0.8.7 (on alexkozler/Gen5W-EQ-Engine @ 6066d38)")
     reconstruct_stock_audio_effects(repo)
     patch_native_and_app(repo)
     patch_act_sh(repo)
