@@ -24,8 +24,8 @@ builds directly from its standalone `lemoyneiv/hmgapi-comfort` repository):
        (`connectWirelessSession` / `restartBonjour` + `Bridge.ensureHotspot(null)`).
   2. aa-dpi (0.3.0):
      - nemesis_conflicts: ["aa.dpi"], defaults (dpi=200, tap_limit=false, video_window=6).
-  3. hmgapi-synesthesia (0.9.3):
-     - Metadata verification (id=synesthesia, version=0.9.3); repo ships models="any" & SDK fallback natively.
+  3. hmgapi-synesthesia (0.9.4):
+     - Metadata verification (id=synesthesia, version=0.9.4); repo ships models="any" & SDK fallback natively.
 """
 
 import argparse
@@ -952,11 +952,11 @@ def patch_aa_dpi(repo: Path) -> None:
 def patch_synesthesia(repo: Path) -> None:
     if not (repo / "build.sh").exists():
         return
-    print("== Preparing synesthesia 0.9.3")
+    print("== Preparing synesthesia 0.9.4")
     mod_path = repo / "mod/mod.json"
     mod = json.loads(mod_path.read_text(encoding="utf-8"))
     assert mod.get("id") == "synesthesia", f"Expected synesthesia mod id, got {mod.get('id')}"
-    assert mod.get("version") == "0.9.3", f"Expected synesthesia 0.9.3, got {mod.get('version')}"
+    assert mod.get("version") == "0.9.4", f"Expected synesthesia 0.9.4, got {mod.get('version')}"
 
 
 def main() -> int:

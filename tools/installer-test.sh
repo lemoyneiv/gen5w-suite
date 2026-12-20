@@ -110,6 +110,12 @@ mkdir -p "$R/data/hmgapi/mods/light-vibes" "$R/data/data/lightvibes.app/files/se
 printf 'b:synesthesia\n' > "$R/data/data/lightvibes.app/files/active"
 printf 'duet\n' > "$R/data/data/lightvibes.app/files/settings/mode"
 printf '1 2 3 4 5 0 1\n' > "$R/data/hmgapi/logs/light-vibes/original_light"
+: > "$T/lv_pkg_row"
+
+# Simulate an active <=0.8.7 EQ Engine bind mount on /system/etc/audio_effects.conf
+mkdir -p "$R/system/etc" "$R/proc"
+printf 'libraries {\n  eqengine {\n    path /data/eqengine/lib/libeqengine.so\n  }\n}\neffects {\n  eqengine {\n    library eqengine\n    uuid 64b3439e-9662-4040-9fd1-83f116f74988\n  }\n}\n' > "$R/system/etc/audio_effects.conf"
+printf '/dev/block/system %s/system ext4 ro 0 0\n/data/eqengine/conf/audio_effects.conf %s/system/etc/audio_effects.conf ext4 rw 0 0\n' "$R" "$R" > "$R/proc/mounts"
 
 # Stub USB files and head-unit binaries (nemesis, hmgapid, getprop, pm, am, reboot, sync)
 : > "$USB/packages/hmgapi.zip"
@@ -122,12 +128,17 @@ mkdir -p "$BIN"
 
 cat > "$R/system/xbin/nemesis" <<EOF
 #!/bin/sh
-echo "nemesis [force=\${HMGAPI_FORCE:-unset}] \$*" >> "$T/events.log"
+if [ "\$1" = "pkg-list" ]; then
+    [ -f "$T/lv_pkg_row" ] && echo "hmgapi.light-vibes|Light Vibes|0|application||"
+    exit 0
+fi
+echo "nemesis [force=\${HMGAPI_FORCE:-unset}] [sync=\${HMGAPI_NEMESIS_SYNC:-unset}] \$*" >> "$T/events.log"
 echo "nemesis-env [with_nemesis=\${HMGAPI_WITH_NEMESIS:-unset}] \$1" >> "$T/events.log"
 if [ "\$1" = "uninstall" ]; then
     shift
     [ "\$1" = "--force" ] && shift
     rm -rf "$R/data/nemesis/apps/\$1"
+    [ "\$1" = "hmgapi.light-vibes" ] && rm -f "$T/lv_pkg_row"
     # Standalone eqengine postun.sh deletes /data/eqengine on uninstall: simulate that wipe!
     [ "\$1" = "eqengine" ] && rm -rf "$R/data/eqengine"
 fi
@@ -149,6 +160,13 @@ exit 0
 EOF
 chmod 755 "$R/system/bin/hmgapid"
 
+cat > "$BIN/umount" <<EOF
+#!/bin/sh
+echo "umount \$*" >> "$T/events.log"
+grep -v " \$1 " "$R/proc/mounts" > "$R/proc/mounts.tmp" || true
+mv "$R/proc/mounts.tmp" "$R/proc/mounts"
+exit 0
+EOF
 cat > "$BIN/md5" <<'EOF'
 #!/bin/sh
 [ -f "$1" ] || exit 1
@@ -181,7 +199,7 @@ cat > "$BIN/am" <<EOF
 echo "am \$*" >> "$T/events.log"
 exit 0
 EOF
-chmod 755 "$BIN/md5" "$BIN/getprop" "$BIN/setprop" "$BIN/pm" "$BIN/am"
+chmod 755 "$BIN/umount" "$BIN/md5" "$BIN/getprop" "$BIN/setprop" "$BIN/pm" "$BIN/am"
 
 mkdir -p "$R/data/hmgapi/public" "$R/data/hmgapi/hook" "$R/data/hmgapi/mods/brake-indicator-gen5w" "$R/dev"
 : > "$R/data/hmgapi/HmgApi.apk"
@@ -189,10 +207,11 @@ mkdir -p "$R/data/hmgapi/public" "$R/data/hmgapi/hook" "$R/data/hmgapi/mods/brak
 echo 4 > "$R/data/hmgapi/hook/starts"
 : > "$R/data/hmgapi/hook/disable"
 
-# Rewrite absolute /data, /system, and /dev/eqengine paths in a test copy of usb/NEMESIS.sh to point into $R
+# Rewrite absolute /data, /system, /proc/mounts, and /dev/eqengine paths in a test copy of usb/NEMESIS.sh to point into $R
 sed -e "s|^export PATH=.*|export PATH=$BIN:/usr/bin:/bin|" \
     -e "s|/data/|$R/data/|g" \
     -e "s|/system/|$R/system/|g" \
+    -e "s|/proc/mounts|$R/proc/mounts|g" \
     -e "s|/dev/eqengine|$R/dev/eqengine|g" \
     "$HERE/usb/NEMESIS.sh" > "$USB/NEMESIS.sh"
 chmod 755 "$USB/NEMESIS.sh"
@@ -201,18 +220,18 @@ sh "$USB/NEMESIS.sh" >/dev/null
 
 EVENTS=$(cat "$T/events.log")
 hasnt "usb/NEMESIS.sh does NOT export global HMGAPI_FORCE=1" "[force=1]" "$EVENTS"
-has "uninstalled HMG Leafia Plus (wireless.carplay.aa)" "nemesis [force=unset] uninstall wireless.carplay.aa" "$EVENTS"
-has "uninstalled carplay.wifi.audio" "nemesis [force=unset] uninstall carplay.wifi.audio" "$EVENTS"
-has "uninstalled leafia.custom by id" "nemesis [force=unset] uninstall leafia.custom" "$EVENTS"
-has "uninstalled evergreen.tweaks by id" "nemesis [force=unset] uninstall evergreen.tweaks" "$EVENTS"
-has "uninstalled old.projection.helper by Evergreen name" "nemesis [force=unset] uninstall old.projection.helper" "$EVENTS"
-has "uninstalled enhanced.projection" "nemesis [force=unset] uninstall enhanced.projection" "$EVENTS"
-has "uninstalled standalone eqengine NEMESIS package" "nemesis [force=unset] uninstall eqengine" "$EVENTS"
-has "uninstalled standalone comfort.gen5w NEMESIS package" "nemesis [force=unset] uninstall comfort.gen5w" "$EVENTS"
+has "uninstalled HMG Leafia Plus (wireless.carplay.aa)" "nemesis [force=unset] [sync=unset] uninstall wireless.carplay.aa" "$EVENTS"
+has "uninstalled carplay.wifi.audio" "nemesis [force=unset] [sync=unset] uninstall carplay.wifi.audio" "$EVENTS"
+has "uninstalled leafia.custom by id" "nemesis [force=unset] [sync=unset] uninstall leafia.custom" "$EVENTS"
+has "uninstalled evergreen.tweaks by id" "nemesis [force=unset] [sync=unset] uninstall evergreen.tweaks" "$EVENTS"
+has "uninstalled old.projection.helper by Evergreen name" "nemesis [force=unset] [sync=unset] uninstall old.projection.helper" "$EVENTS"
+has "uninstalled enhanced.projection" "nemesis [force=unset] [sync=unset] uninstall enhanced.projection" "$EVENTS"
+has "uninstalled standalone eqengine NEMESIS package" "nemesis [force=unset] [sync=unset] uninstall eqengine" "$EVENTS"
+has "uninstalled standalone comfort.gen5w NEMESIS package" "nemesis [force=unset] [sync=unset] uninstall comfort.gen5w" "$EVENTS"
 has "uninstalled orphaned standalone com.eqengine.app APK" "pm-uninstall com.eqengine.app" "$EVENTS"
-hasnt "did NOT uninstall hmgapi core" "nemesis [force=unset] uninstall hmgapi " "$EVENTS"
-hasnt "did NOT uninstall hmgapi.wireless-carplay-aa" "nemesis [force=unset] uninstall hmgapi.wireless-carplay-aa" "$EVENTS"
-hasnt "did NOT uninstall unrelated.utility" "nemesis [force=unset] uninstall unrelated.utility" "$EVENTS"
+hasnt "did NOT uninstall hmgapi core" "nemesis [force=unset] [sync=unset] uninstall hmgapi " "$EVENTS"
+hasnt "did NOT uninstall hmgapi.wireless-carplay-aa" "nemesis [force=unset] [sync=unset] uninstall hmgapi.wireless-carplay-aa" "$EVENTS"
+hasnt "did NOT uninstall unrelated.utility" "nemesis [force=unset] [sync=unset] uninstall unrelated.utility" "$EVENTS"
 check "hmgapi.wireless-carplay-aa still present" "yes" "$([ -f "$R/data/nemesis/apps/hmgapi.wireless-carplay-aa/NEMESIS.data" ] && echo yes || echo no)"
 check "unrelated.utility still present" "yes" "$([ -f "$R/data/nemesis/apps/unrelated.utility/NEMESIS.data" ] && echo yes || echo no)"
 
@@ -239,9 +258,12 @@ has "passed HMGAPI_WITH_NEMESIS=1 to core packages/hmgapi.zip install" "nemesis-
 has "did NOT export global HMGAPI_WITH_NEMESIS=1 on uninstalls" "nemesis-env [with_nemesis=unset] uninstall" "$EVENTS"
 has "passed --gear-unknown-ok to hmgapid engine apply" "hmgapid engine apply --gear-unknown-ok" "$EVENTS"
 has "migrated legacy light-vibes via engine remove" "hmgapid engine remove light-vibes --from-nemesis" "$EVENTS"
+has "unlisted legacy hmgapi.light-vibes via NEMESIS with HMGAPI_NEMESIS_SYNC=1" "nemesis [force=unset] [sync=1] uninstall --force hmgapi.light-vibes" "$EVENTS"
 has "uninstalled legacy lightvibes.app APK on migration" "pm-uninstall lightvibes.app" "$EVENTS"
 check "migrated light-vibes active preset into synesthesia vault" "b:synesthesia" "$(cat "$R/data/hmgapi/persist/synesthesia/active" 2>/dev/null)"
 check "migrated light-vibes original_light into synesthesia logs" "1 2 3 4 5 0 1" "$(cat "$R/data/hmgapi/logs/synesthesia/original_light" 2>/dev/null)"
+has "stopped eq-engine boot before unmounting <=0.8.7 bind overlay" "hmgapid service-stop eq-engine boot" "$EVENTS"
+has "unmounted legacy <=0.8.7 audio_effects.conf bind overlay before Option B install" "umount $R/system/etc/audio_effects.conf" "$EVENTS"
 has "installed 06-synesthesia.hmgapi.zip" "06-synesthesia.hmgapi.zip" "$EVENTS"
 has "installed 07-eq-engine.hmgapi.zip" "07-eq-engine.hmgapi.zip" "$EVENTS"
 
@@ -274,14 +296,20 @@ check "hmgapi.json non-destructively merges hmgapi-openlink and installed brake-
     "updates=False ignore_system=['wireless-carplay-aa'] allow_cellular=['brake-indicator-gen5w', 'hmgapi-openlink']" \
     "$HMGAPI_JSON_PARSED"
 
-# Simulate owner turning mobile data and BLE OFF in HMG-API Settings, then re-running NEMESIS.sh
+# Simulate owner turning mobile data and BLE OFF in HMG-API Settings, PLUS an already-orphaned
+# hmgapi.light-vibes packages.db ghost row (dir already gone, only nemesis pkg-list has it), then re-run NEMESIS.sh
 : > "$T/events.log"
+: > "$T/lv_pkg_row"
 printf '{"updates": false}\n' > "$R/data/hmgapi/settings/hmgapi.json"
 sh "$USB/NEMESIS.sh" >/dev/null
+RE_EVENTS=$(cat "$T/events.log")
 check "owner mobile-data opt-out preserved across subsequent suite installs" \
     '{"updates": false}' \
     "$(cat "$R/data/hmgapi/settings/hmgapi.json")"
-hasnt "owner BLE opt-out preserved across subsequent suite installs" "hmgapid allow ble on" "$(cat "$T/events.log")"
+hasnt "owner BLE opt-out preserved across subsequent suite installs" "hmgapid allow ble on" "$RE_EVENTS"
+has "orphaned hmgapi.light-vibes packages.db ghost row purged via nemesis pkg-list + uninstall --force" \
+    "nemesis [force=unset] [sync=1] uninstall --force hmgapi.light-vibes" "$RE_EVENTS"
+hasnt "Option B run with no active audio_effects.conf bind mount skips umount" "umount " "$RE_EVENTS"
 
 # Simulate HMGAPI/RESET_SETTINGS on USB re-seeding allow_cellular & BLE and clearing eqengine settings
 : > "$USB/HMGAPI/RESET_SETTINGS"

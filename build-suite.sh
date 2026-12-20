@@ -7,7 +7,7 @@
 #   dist/gen5w-suite-v<ver>-usb.zip                 One-tap NEMESIS execute USB stick (recommended)
 #   dist/gen5w-suite-v<ver>-nemesis-store-usb.zip   Interactive NEMESIS USB Package Store stick (type=list)
 #   dist/gen5w-suite-v<ver>-hmgapi-updates-usb.zip  HMG-API Updates stick (HMGAPI/updates/*.zip)
-#   dist/standalone/*.zip                           Standalone Comfort (1.2.2), Synesthesia (0.9.3) & EQ Engine (0.8.7)
+#   dist/standalone/*.zip                           Standalone Comfort (1.2.2), Synesthesia (0.9.4) & EQ Engine (0.8.8)
 #   dist/mods/*.zip                                 Individual signed HMG-API + NEMESIS packages
 #   dist/SHA256SUMS                                 SHA-256 checksums
 set -e
@@ -169,8 +169,8 @@ PY
 
 WIRELESS_SHA=f6a2be4e38df1728a1f6433be6244b2f9ecddc5a
 COMFORT_SHA=8e3b431c68ba25e74e7c73d371b15bc49ec7d4f0
-SYNESTHESIA_SHA=c1294285fa95510316c2db755472c4a1852065a5
-EQ_ENGINE_SHA=6066d382043917066bed16240673ff49cb5e4c73
+SYNESTHESIA_SHA=f9c5c5e1ef4c88d3520de1ec28cc663eda5b72e7
+EQ_ENGINE_SHA=87724f20c45d8a81410d41eb92aaedc5cc03f1fd
 ADB_TAG=v1.0.1
 ADB_VER=1.0.1
 ADB_UUID=7251ce71-a146-8a1e-958b-dbffc6af7359
@@ -355,7 +355,7 @@ cp "$SYN_HMG" "$SUITE_ROOT/dist/mods/synesthesia-v${SYNVER}.hmgapi.zip"
 cp "$SYN_NEM" "$SUITE_ROOT/dist/mods/synesthesia-v${SYNVER}-nemesis-package.zip"
 wrap_standalone_usb "synesthesia" "$SYNVER" "$SYN_HMG" "$SYN_NEM" "$SUITE_ROOT/dist/standalone"
 
-EQVER=0.8.7
+EQVER=0.8.8
 echo ""
 echo "=================================================================="
 echo " STEP 6c: Building, Testing & Signing eq-engine ${EQVER} (Gen5W-EQ-Engine)"

@@ -73,7 +73,7 @@ setup_fixture() {
     R=$1
     P=$2
     cp -a "$TMPL" "$R"
-    mkdir -p "$R/system/app" "$R/system/lib" "$R/system/etc/permissions" \
+    mkdir -p "$R/system/app" "$R/system/lib/soundfx" "$R/system/etc/permissions" \
              "$R/system/etc/wifi" "$R/system/onebin/USA" \
              "$R/sys/bus/sdio/devices/mmc1:0001:1" \
              "$R/data/hmgapi/mods" "$R/data/hmgapi/settings/allow"
@@ -87,6 +87,19 @@ setup_fixture() {
         > "$R/system/onebin/USA/featurexml.cfg"
     printf 'p2p_disabled=1\n' > "$R/system/etc/wifi/wpa_supplicant.conf"
     printf 'p2p_no_go_freq=5000-5850\n' > "$R/system/etc/wifi/wpa_supplicant_overlay.conf"
+    cat > "$R/system/etc/audio_effects.conf" <<'EOF_FX'
+libraries {
+  bundle {
+    path /system/lib/soundfx/libbundlewrapper.so
+  }
+}
+effects {
+  bassboost {
+    library bundle
+    uuid 8631f300-72e2-11df-b57e-0002a5d5c51b
+  }
+}
+EOF_FX
     printf 'prop/persist.service.adb.tcp.enable=1\nprop/persist.sys.usb.config=adb\nprop/persist.adb.tcp.port=5555\n' > "$R/settings.txt"
     touch "$R/data/hmgapi/settings/allow/testing_maps"
 }
@@ -159,9 +172,9 @@ do
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/egmp-aa-ev/mod.json")"
     check "$P: hmgapi-comfort version 1.2.2" "1.2.2" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/hmgapi-comfort/mod.json")"
-    check "$P: synesthesia version 0.9.3" "0.9.3" \
+    check "$P: synesthesia version 0.9.4" "0.9.4" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/synesthesia/mod.json")"
-    check "$P: eq-engine version 0.8.7" "0.8.7" \
+    check "$P: eq-engine version 0.8.8" "0.8.8" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/eq-engine/mod.json")"
 
     # Plan across ALL mods simultaneously (verify pre-seeded hmgapi-openlink causes 0 warnings before OpenLink is installed)
@@ -194,6 +207,9 @@ do
     has "$P: audio converter added" "/system/lib/libleafiaaac.so" "$out"
     has "$P: CarPlay identity serializer added" "/system/lib/libcarplayidentity.so" "$out"
     has "$P: CarPlay log switch added" "/system/lib/libcarplaylog.so" "$out"
+    has "$P: eq-engine native effect library added" "/system/lib/soundfx/libeqengine.so" "$out"
+    check "$P: eq-engine libeqengine.so present in /system/lib/soundfx" "yes" "$(test -f "$R/system/lib/soundfx/libeqengine.so" && echo yes || echo no)"
+    has "$P: eq-engine registered natively in /system/etc/audio_effects.conf" "64b3439e-9662-4040-9fd1-83f116f74988" "$(cat "$R/system/etc/audio_effects.conf")"
     has "$P: hotspot feature xml added" '<feature name="com.hkmc.software.wifihotspot" />' "$(cat "$R/system/etc/permissions/com.hkmc.software.wifihotspot.xml" 2>/dev/null)"
     check "$P: ADB seeded settings keep USB in host mode (host,adb)" "host,adb" \
         "$(grep '^prop/persist.sys.usb.config=' "$R/settings.txt" | cut -d= -f2-)"
@@ -263,11 +279,11 @@ with zipfile.ZipFile(matches[-1]) as z:
     print(json.loads(z.read("mod.json"))["version"])
 PY
 )
-    echo "== Standalone Comfort (${CVER}), Synesthesia (0.9.3) & EQ Engine (0.8.7) package verification =="
+    echo "== Standalone Comfort (${CVER}), Synesthesia (0.9.4) & EQ Engine (0.8.8) package verification =="
     for spec in \
         "hmgapi-comfort:${CVER}" \
-        "synesthesia:0.9.3" \
-        "eq-engine:0.8.7"
+        "synesthesia:0.9.4" \
+        "eq-engine:0.8.8"
     do
         mid=${spec%:*}
         mver=${spec#*:}

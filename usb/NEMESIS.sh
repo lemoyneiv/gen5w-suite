@@ -594,12 +594,25 @@ install_suite_mod() {
 
 LEGACY_LV_DISABLED=0
 migrate_legacy_light_vibes() {
-    local vf="/data/hmgapi/persist/synesthesia" src="" sub="" f="" fn=""
-    if [ ! -d /data/hmgapi/mods/light-vibes ] && [ ! -d /data/nemesis/apps/hmgapi.light-vibes ]; then
+    local vf="/data/hmgapi/persist/synesthesia" src="" sub="" f="" fn="" lv_listed=0 pl=""
+    if [ -x "$NEMESIS" ]; then
+        [ -d /data/nemesis/apps/hmgapi.light-vibes ] && lv_listed=1
+        if [ "$lv_listed" = 0 ]; then
+            pl=$("$NEMESIS" pkg-list 2>/dev/null || true)
+            case "$pl" in
+                *"hmgapi.light-vibes|"*) lv_listed=1 ;;
+            esac
+        fi
+    elif [ -d /data/nemesis/apps/hmgapi.light-vibes ]; then
+        lv_listed=1
+    fi
+    if [ ! -d /data/hmgapi/mods/light-vibes ] && [ "$lv_listed" = 0 ]; then
         return 0
     fi
     [ -f /data/hmgapi/mods/light-vibes/.disabled ] && LEGACY_LV_DISABLED=1
-    msg "Migrating legacy light-vibes to synesthesia (preserving presets and settings)"
+    if [ -d /data/hmgapi/mods/light-vibes ]; then
+        msg "Migrating legacy light-vibes to synesthesia (preserving presets and settings)"
+    fi
     if [ ! -f "$vf/active" ] && [ ! -d "$vf/settings" ] && [ ! -d /data/data/dev.lemoyne.synesthesia/files/settings ]; then
         if [ -f /data/data/lightvibes.app/files/active ] || [ -d /data/data/lightvibes.app/files/settings ]; then
             src="/data/data/lightvibes.app/files"
@@ -629,10 +642,57 @@ migrate_legacy_light_vibes() {
     if [ -d /data/hmgapi/mods/light-vibes ]; then
         "$HMGAPID" engine remove light-vibes --from-nemesis >> "$LOG" 2>&1
     fi
-    rm -rf /data/nemesis/apps/hmgapi.light-vibes 2>/dev/null
+    # Unlist hmgapi.light-vibes cleanly via NEMESIS (handles both live installs and
+    # already-orphaned packages.db ghost rows where /data/nemesis/apps/hmgapi.light-vibes is gone).
+    if [ "$lv_listed" = 1 ]; then
+        if [ -x "$NEMESIS" ]; then
+            msg "Unlisting legacy hmgapi.light-vibes from NEMESIS"
+            HMGAPI_NEMESIS_SYNC=1 "$NEMESIS" uninstall --force hmgapi.light-vibes >> "$LOG" 2>&1 || true
+        else
+            rm -rf /data/nemesis/apps/hmgapi.light-vibes 2>/dev/null
+        fi
+    fi
     if [ "$(getprop sys.boot_completed)" = 1 ]; then
         pm uninstall lightvibes.app >> "$LOG" 2>&1
     fi
+}
+
+unmount_legacy_eq_engine_overlay() {
+    # EQ Engine 0.8.8+ registers /system/lib/soundfx/libeqengine.so natively in
+    # /system/etc/audio_effects.conf via HMG-API patches.json ("type": "effects").
+    # If upgrading from <=0.8.7 while its in-memory bind mount is still active over
+    # /system/etc/audio_effects.conf (or a LivePatch farm target), stop eq-engine/boot
+    # and unmount the overlay first so `hmgapid engine apply` edits the real stock
+    # /system file instead of hitting EBUSY or seeing the legacy bind-mounted copy.
+    local _md="" _mm="" _mr="" _el="" _efx_eq=0 _efx_target=""
+    [ -r /proc/mounts ] || return 0
+    while read _md _mm _mr; do
+        case "$_mm" in
+            */audio_effects.conf)
+                _efx_eq=0
+                if [ -f "$_mm" ]; then
+                    while IFS= read -r _el; do
+                        case "$_el" in
+                            *"/data/eqengine/lib/libeqengine.so"*|*"64b3439e-9662-4040-9fd1-83f116f74988"*)
+                                _efx_eq=1
+                                break
+                                ;;
+                        esac
+                    done < "$_mm"
+                fi
+                if [ "$_efx_eq" = 1 ]; then
+                    _efx_target="$_mm"
+                    break
+                fi
+                ;;
+        esac
+    done < /proc/mounts
+    [ -n "$_efx_target" ] || return 0
+    msg "Unmounting legacy EQ Engine audio_effects.conf bind overlay ($_efx_target) before native HMG-API apply"
+    "$HMGAPID" service-stop eq-engine boot >> "$LOG" 2>&1 || true
+    umount "$_efx_target" >> "$LOG" 2>&1 || {
+        [ -x /data/eqengine/bin/eqe_lab ] && /data/eqengine/bin/eqe_lab umount "$_efx_target" >> "$LOG" 2>&1 || true
+    }
 }
 
 install_suite_mod 4  "Wireless CarPlay + Android Auto" wireless-carplay-aa "$USB/HMGAPI/updates/01-wireless-carplay-aa.hmgapi.zip" "$SUITE_V2_UUID"
@@ -645,6 +705,7 @@ install_suite_mod 9  "Synesthesia"                     synesthesia         "$USB
 if [ "$LEGACY_LV_DISABLED" = 1 ] && [ ! -f "$USB/HMGAPI/ENABLE_ALL" ] && [ -d /data/hmgapi/mods/synesthesia ]; then
     : > /data/hmgapi/mods/synesthesia/.disabled
 fi
+unmount_legacy_eq_engine_overlay
 install_suite_mod 10 "EQ Engine"                       eq-engine           "$USB/HMGAPI/updates/07-eq-engine.hmgapi.zip"           "$SUITE_V2_UUID"
 
 # Also install any extra drop-in HMG-API mod packages placed in HMGAPI/updates/*.zip
