@@ -516,7 +516,7 @@ public final class ParkSession {
         FocusGuard.mainHandler().removeCallbacksAndMessages(GPM_CHECK_TOKEN);
     }
 
-    private static String connectedWirelessAddr(ClassLoader cl) {
+    static String connectedWirelessAddr(ClassLoader cl) {
         Object svc = sGalService;
         if (svc == null) return "";
         try {

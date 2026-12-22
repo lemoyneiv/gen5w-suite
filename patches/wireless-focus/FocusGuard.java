@@ -55,6 +55,8 @@ public final class FocusGuard {
     static final int MAX_CAMERA_RETRIES = 45;
     private static final long BOOT_CATCHUP_UPTIME_MS = 180_000L;
     private static final long LOG_THROTTLE_MS = 2_000L;
+    private static final long BT_SNAP_CACHE_MS = 400L;
+    private static final long DRIVER_OPEN_DEBOUNCE_MS = 500L;
 
     static final FocusPolicy POLICY = new FocusPolicy();
     private static final Object RECLAIM_TOKEN = new Object();
@@ -69,6 +71,9 @@ public final class FocusGuard {
     private static volatile boolean cpSessionUp;
     private static volatile boolean btPausedUnderCamera;
     private static volatile long lastBlockedLogAt = -LOG_THROTTLE_MS;
+    private static volatile long sBtSnapAtMs = -BT_SNAP_CACHE_MS;
+    private static volatile boolean sCachedOtherPhoneBt;
+    private static volatile long sLastDriverOpenNotifyAt = -DRIVER_OPEN_DEBOUNCE_MS;
 
     /** Cached framework managers/services resolved strictly via HMG-API hook points. */
     private static volatile Object sModeManager;
@@ -79,6 +84,7 @@ public final class FocusGuard {
     private static volatile Object sPgsService;
     private static volatile Object sGpmManager;
     private static volatile boolean sGpmManagerTried;
+    private static volatile Object sPpManager;
 
     public static boolean active(ModContext mod) {
         return mod != null && mod.enabled() && mod.settingBoolean("projection_focus", false);
@@ -110,7 +116,7 @@ public final class FocusGuard {
             return;
         }
         if (!hasModeHooks()) {
-            mod.log("projection focus: mode hook points not mapped on this build; startup focus guard off");
+            mod.log("projection focus: mode hook points not mapped on this build; focus guard off");
             return;
         }
 
@@ -120,15 +126,22 @@ public final class FocusGuard {
                 if (!active(mod)) return;
                 int stream = (Integer) p.args[1];
                 int mode = p.args.length >= 4 ? (Integer) p.args[3] : 0;
+                if (stream == FocusPolicy.STREAM_VOICE_CALL || stream == FocusPolicy.STREAM_RING) return;
+                if (mode != 0 && mode != FocusPolicy.MODE_BT_AUDIO) return;
                 long t = now();
-                if (POLICY.shouldBlockBtAudioFocus(stream, mode, t)) {
+                boolean inStartup = POLICY.inStartupWindow(t);
+                boolean otherPhoneBt = !inStartup && syncAndCheckOtherPhoneBt(app.context, t);
+                if (POLICY.shouldBlockBtAudioFocus(stream, mode, otherPhoneBt, t)) {
                     p.setResult(AudioManager.AUDIOFOCUS_REQUEST_FAILED);
-                    if (POLICY.armColdBootHijackReclaim(t)) {
+                    if ((inStartup && POLICY.armColdBootHijackReclaim(t))
+                            || (!inStartup && POLICY.armMidSessionHijackReclaim(t))) {
                         scheduleReclaim(mod, app.context, 250L, 0);
                     }
                     if (t - lastBlockedLogAt >= LOG_THROTTLE_MS) {
                         lastBlockedLogAt = t;
-                        mod.log("projection focus: declined startup Bluetooth Audio requestAudioFocus (stream="
+                        mod.log("projection focus: declined "
+                                + (inStartup ? "startup" : "mid-session same-phone")
+                                + " Bluetooth Audio requestAudioFocus (stream="
                                 + stream + ", mode=" + mode + ")");
                     }
                 }
@@ -175,6 +188,15 @@ public final class FocusGuard {
                             btListeners.remove(p.args[0]);
                         }
                     }
+                    if (active(mod) && POLICY.isBtUserSelected()) {
+                        mainHandler().postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!active(mod) || !POLICY.isBtUserSelected()) return;
+                                POLICY.observeMode(currentMode(app.context), now());
+                            }
+                        }, 300L);
+                    }
                 }
             };
             if (Points.has("framework.AudioManager.abandonAudioFocus")) {
@@ -192,13 +214,20 @@ public final class FocusGuard {
             protected void beforeHookedMethod(Param p) {
                 if (!active(mod)) return;
                 Intent intent = p.args.length > 0 && p.args[0] instanceof Intent ? (Intent) p.args[0] : null;
+                String targetPkg = targetPackage(intent);
+                if (!FocusPolicy.PKG_BTAUDIO.equals(targetPkg)) return;
                 long t = now();
-                if (POLICY.shouldBlockBtActivityLaunch(targetPackage(intent), t)) {
+                boolean inStartup = POLICY.inStartupWindow(t);
+                boolean otherPhoneBt = !inStartup && syncAndCheckOtherPhoneBt(app.context, t);
+                if (POLICY.shouldBlockBtActivityLaunch(targetPkg, otherPhoneBt, t)) {
                     p.setResult(null);
-                    if (POLICY.armColdBootHijackReclaim(t)) {
+                    if ((inStartup && POLICY.armColdBootHijackReclaim(t))
+                            || (!inStartup && POLICY.armMidSessionHijackReclaim(t))) {
                         scheduleReclaim(mod, app.context, 250L, 0);
                     }
-                    mod.log("projection focus: suppressed startup Bluetooth Audio activity launch");
+                    mod.log("projection focus: suppressed "
+                            + (inStartup ? "startup" : "mid-session same-phone")
+                            + " Bluetooth Audio activity launch");
                 }
             }
         };
@@ -275,6 +304,11 @@ public final class FocusGuard {
                     if (!active(mod) || i == null) return;
                     int src = FocusPolicy.parseSource(i.getStringExtra("source"));
                     String state = i.getStringExtra("state");
+                    String addr = i.getStringExtra("addr");
+                    if (addr != null && !addr.isEmpty()) {
+                        POLICY.setProjectionBtAddr(src, addr);
+                    }
+                    sBtSnapAtMs = -BT_SNAP_CACHE_MS;
                     // Every wireless projection connect (both cold boot and >75s pre-START Driver Entry /
                     // quick-stop reconnects) arms the 35s post-connect window + one-shot Mode 54 hijack
                     // reclaim against delayed phone AVRCP PLAYING / BTAudioStatusReceiver yanks.
@@ -317,9 +351,10 @@ public final class FocusGuard {
                             : isAndroidAutoConnected(app.context) ? FocusPolicy.SOURCE_ANDROID_AUTO
                             : FocusPolicy.SOURCE_NONE;
                     if (src == FocusPolicy.SOURCE_NONE) return;
-                    if (POLICY.onProjectionEvent(src, "connected", now(), true)) {
+                    long t = now();
+                    if (POLICY.onProjectionEvent(src, "connected", t, true)) {
                         int mode = currentMode(app.context);
-                        POLICY.observeMode(mode);
+                        POLICY.observeMode(mode, t);
                         if (mode == FocusPolicy.MODE_BT_AUDIO || micomAudioMode(app.context) == FocusPolicy.MICOM_BT_AUDIO) {
                             yieldBtAudioFocus(mod);
                             scheduleReclaim(mod, app.context, 250L, 0);
@@ -329,7 +364,7 @@ public final class FocusGuard {
             }, 300L);
         }
 
-        mod.log("projection focus: startup focus guard active in " + app.processName);
+        mod.log("projection focus: focus guard active in " + app.processName);
     }
 
     public static void gpm(final ModContext mod, final LoadedApp app) {
@@ -346,7 +381,7 @@ public final class FocusGuard {
                 aaConnecting = false;
                 aaSessionUp = true;
                 if (!active(mod)) return;
-                sendFocusBroadcast(mod, app.context, "aa", "connected");
+                sendFocusBroadcast(mod, app.context, "aa", "connected", ParkSession.connectedWirelessAddr(cl));
             }
         });
         MethodHook ended = new MethodHook() {
@@ -355,10 +390,10 @@ public final class FocusGuard {
                 if (aaSessionUp) {
                     aaSessionUp = false;
                     aaConnecting = false;
-                    if (active(mod)) sendFocusBroadcast(mod, app.context, "aa", "disconnected");
+                    if (active(mod)) sendFocusBroadcast(mod, app.context, "aa", "disconnected", null);
                 } else if (aaConnecting) {
                     aaConnecting = false;
-                    if (active(mod)) sendFocusBroadcast(mod, app.context, "aa", "aborted");
+                    if (active(mod)) sendFocusBroadcast(mod, app.context, "aa", "aborted", null);
                 }
             }
         };
@@ -370,7 +405,7 @@ public final class FocusGuard {
     public static void onAaConnecting(ModContext mod, Context context) {
         if (!active(mod) || aaSessionUp) return;
         aaConnecting = true;
-        sendFocusBroadcast(mod, context, "aa", "connecting");
+        sendFocusBroadcast(mod, context, "aa", "connecting", null);
     }
 
     public static void dipo(final ModContext mod, final LoadedApp app) {
@@ -396,7 +431,7 @@ public final class FocusGuard {
                 cpConnecting = false;
                 cpSessionUp = true;
                 if (!active(mod)) return;
-                sendFocusBroadcast(mod, app.context, "cp", "connected");
+                sendFocusBroadcast(mod, app.context, "cp", "connected", null);
             }
         });
         mod.hook(cl, "dipo.carplay.session_finalized", new MethodHook() {
@@ -405,10 +440,10 @@ public final class FocusGuard {
                 if (cpSessionUp) {
                     cpSessionUp = false;
                     cpConnecting = false;
-                    if (active(mod)) sendFocusBroadcast(mod, app.context, "cp", "disconnected");
+                    if (active(mod)) sendFocusBroadcast(mod, app.context, "cp", "disconnected", null);
                 } else if (cpConnecting) {
                     cpConnecting = false;
-                    if (active(mod)) sendFocusBroadcast(mod, app.context, "cp", "aborted");
+                    if (active(mod)) sendFocusBroadcast(mod, app.context, "cp", "aborted", null);
                 }
             }
         });
@@ -418,13 +453,13 @@ public final class FocusGuard {
     public static void onCpConnecting(ModContext mod, Context context) {
         if (!active(mod) || cpSessionUp) return;
         cpConnecting = true;
-        sendFocusBroadcast(mod, context, "cp", "connecting");
+        sendFocusBroadcast(mod, context, "cp", "connecting", null);
     }
 
     public static void onCpAborted(ModContext mod, Context context) {
         cpConnecting = false;
         if (!active(mod) || cpSessionUp) return;
-        sendFocusBroadcast(mod, context, "cp", "aborted");
+        sendFocusBroadcast(mod, context, "cp", "aborted", null);
     }
 
     static void handleBtDriverOpen(ModContext mod, Context context, String trigger, Object activity) {
@@ -432,13 +467,22 @@ public final class FocusGuard {
         int mode = currentMode(context);
         boolean pgsCam = isPgsCameraActive();
         String top = topPackage(context);
+        // Sync live projection state in case :Activity spawned after projection connected
+        // (e.g. first manual BT Audio tap mid-drive).
+        POLICY.syncLiveProjectionState(
+                canQueryDipo() ? isCarPlayConnected(context) : POLICY.isSourceConnected(FocusPolicy.SOURCE_CARPLAY),
+                canQueryGpm() ? isAndroidAutoConnected(context) : POLICY.isSourceConnected(FocusPolicy.SOURCE_ANDROID_AUTO),
+                mode, t);
         int prevSrc = POLICY.activeSource();
         if (POLICY.onBtScreenOpened(mode, pgsCam, top, t)) {
             cancelReclaims();
-            notifyBtDriverOpen(mod, context, FocusPolicy.sourceCode(prevSrc));
-            String act = activity == null ? "?" : activity.getClass().getSimpleName();
-            mod.log("projection focus: driver Bluetooth Audio open (" + trigger + " " + act
-                    + ", mode=" + mode + ", top=" + top + ") ended startup window");
+            if (t - sLastDriverOpenNotifyAt >= DRIVER_OPEN_DEBOUNCE_MS) {
+                sLastDriverOpenNotifyAt = t;
+                notifyBtDriverOpen(mod, context, FocusPolicy.sourceCode(prevSrc));
+                String act = activity == null ? "?" : activity.getClass().getSimpleName();
+                mod.log("projection focus: driver Bluetooth Audio open (" + trigger + " " + act
+                        + ", mode=" + mode + ", top=" + top + ") yielded projection guard");
+            }
         }
     }
 
@@ -455,7 +499,7 @@ public final class FocusGuard {
         }
     }
 
-    static void sendFocusBroadcast(ModContext mod, Context context, String source, String state) {
+    static void sendFocusBroadcast(ModContext mod, Context context, String source, String state, String btAddr) {
         if (context == null) return;
         try {
             Intent i = new Intent(PROJECTION_FOCUS);
@@ -463,6 +507,9 @@ public final class FocusGuard {
             i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             i.putExtra("source", source);
             i.putExtra("state", state);
+            if (btAddr != null && !btAddr.isEmpty()) {
+                i.putExtra("addr", btAddr);
+            }
             context.sendBroadcast(i, RECEIVER_PERM);
         } catch (Throwable t) {
             mod.error("projection focus broadcast (" + source + ":" + state + ")", t);
@@ -513,13 +560,17 @@ public final class FocusGuard {
             @Override
             public void run() {
                 if (!active(mod)) return;
+                long t = now();
+                if (!POLICY.inStartupWindow(t) && syncAndCheckOtherPhoneBt(context, t)) {
+                    return;
+                }
                 boolean cp = isCarPlayConnected(context);
                 boolean aa = isAndroidAutoConnected(context);
                 int mode = currentMode(context);
                 int audio = micomAudioMode(context);
                 boolean pgsCam = isPgsCameraActive();
                 String top = topPackage(context);
-                int action = POLICY.decideReclaim(cp, aa, mode, audio, pgsCam, top, now());
+                int action = POLICY.decideReclaim(cp, aa, mode, audio, pgsCam, top, t);
                 if (action == FocusPolicy.ACTION_DEFER_CAMERA) {
                     if (attempt < MAX_CAMERA_RETRIES) {
                         scheduleReclaim(mod, context, 1000L, attempt + 1);
@@ -530,15 +581,104 @@ public final class FocusGuard {
                 if (shortcut != null) {
                     try {
                         context.sendBroadcast(new Intent(shortcut));
-                        mod.log("projection focus: startup reclaim -> " + shortcut
+                        mod.log("projection focus: reclaim -> " + shortcut
                                 + " (mode=" + mode + ", audio=" + audio + ", top=" + top + ")");
-                    } catch (Throwable t) {
-                        mod.error("projection focus reclaim", t);
+                    } catch (Throwable ex) {
+                        mod.error("projection focus reclaim", ex);
                     }
                 }
             }
         };
         mainHandler().postAtTime(r, RECLAIM_TOKEN, SystemClock.uptimeMillis() + Math.max(0L, delayMs));
+    }
+
+    static boolean syncAndCheckOtherPhoneBt(Context c, long nowMs) {
+        if (nowMs - sBtSnapAtMs < BT_SNAP_CACHE_MS) {
+            return sCachedOtherPhoneBt;
+        }
+        sBtSnapAtMs = nowMs;
+        Object pp = getPpManager();
+        if (pp == null) {
+            // Fail open if IPPManager is unavailable on this unit so a passenger
+            // phone streaming over BT Audio is never blocked mid-session.
+            sCachedOtherPhoneBt = true;
+            return true;
+        }
+        String ppAa = "";
+        String ppCp = "";
+        String playingAddr = "";
+        String a2dp1Addr = "";
+        String a2dp2Addr = "";
+        boolean btWithOther = false;
+        try {
+            ppAa = invokePpString(pp, "getAAConnectedBTAddress");
+            ppCp = invokePpString(pp, "getCPConnectedBTAddress");
+            playingAddr = invokePpString(pp, "getPlayingBtAudioDevice");
+            a2dp1Addr = invokePpString(pp, "getBtA2dp1ConnectDevice");
+            a2dp2Addr = invokePpString(pp, "getBtA2dp2ConnectDevice");
+            btWithOther = invokePpBoolean(pp, "isBtConnectwithOther")
+                    || invokePpBoolean(pp, "isBtConnectWithOther");
+        } catch (Throwable t) {
+            sPpManager = null;
+            sCachedOtherPhoneBt = true;
+            return true;
+        }
+        boolean liveCp = !FocusPolicy.normalizeBtMac(ppCp).isEmpty()
+                || (canQueryDipo() ? isCarPlayConnected(c) : POLICY.isSourceConnected(FocusPolicy.SOURCE_CARPLAY));
+        boolean liveAa = !FocusPolicy.normalizeBtMac(ppAa).isEmpty()
+                || (canQueryGpm() ? isAndroidAutoConnected(c) : POLICY.isSourceConnected(FocusPolicy.SOURCE_ANDROID_AUTO));
+        POLICY.syncLiveProjectionState(liveCp, liveAa, currentMode(c), nowMs);
+
+        String aaAddr = !FocusPolicy.normalizeBtMac(ppAa).isEmpty()
+                ? ppAa : POLICY.projectionBtAddr(FocusPolicy.SOURCE_ANDROID_AUTO);
+        String cpAddr = !FocusPolicy.normalizeBtMac(ppCp).isEmpty()
+                ? ppCp : POLICY.projectionBtAddr(FocusPolicy.SOURCE_CARPLAY);
+        boolean other = FocusPolicy.isOtherPhoneBtAudioActive(
+                POLICY.activeSource(), aaAddr, cpAddr, playingAddr, a2dp1Addr, a2dp2Addr, btWithOther);
+        sCachedOtherPhoneBt = other;
+        return other;
+    }
+
+    private static boolean canQueryDipo() {
+        return cpSessionUp || Points.has("framework.dipo_manager.current_stat");
+    }
+
+    private static boolean canQueryGpm() {
+        return aaSessionUp || (Points.has("framework.gpm_manager.new") && Points.has("framework.gpm_manager.is_activated"));
+    }
+
+    private static Object getPpManager() {
+        Object pp = sPpManager;
+        if (pp != null) return pp;
+        try {
+            if (!Points.has("framework.service_manager.get_service")) return null;
+            IBinder b = (IBinder) Points.call(null, "framework.service_manager.get_service", null, "phoneprojection");
+            if (b == null) return null;
+            Class<?> stub = Class.forName("android.phoneprojection.IPPManager$Stub");
+            pp = stub.getMethod("asInterface", IBinder.class).invoke(null, b);
+            sPpManager = pp;
+            return pp;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String invokePpString(Object pp, String method) {
+        try {
+            Object r = pp.getClass().getMethod(method).invoke(pp);
+            return r instanceof String ? (String) r : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean invokePpBoolean(Object pp, String method) {
+        try {
+            Object r = pp.getClass().getMethod(method).invoke(pp);
+            return Boolean.TRUE.equals(r);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     static void cancelReclaims() {

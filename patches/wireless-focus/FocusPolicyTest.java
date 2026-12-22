@@ -176,7 +176,8 @@ public final class FocusPolicyTest {
         check("driver opening BT Audio after CarPlay foreground unblocks focus within 8 s",
                 !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 7050L));
 
-        // 6. Review #2: Passenger's phone streams over Bluetooth Audio during an active AA session
+        // 6. Review #2: Passenger's phone streams over Bluetooth Audio during an active AA session,
+        //    while same-phone mid-session AVRCP steals (e.g. YouTube Music -> Castbox inside AA) are blocked
         p = new FocusPolicy();
         p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 8000L);
         int aaAct = p.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, "com.daudio.app.launcher", 8400L);
@@ -184,12 +185,14 @@ public final class FocusPolicyTest {
         check("Android Auto shortcut matches GPM_CUSTOM_SHORTCUT",
                 FocusPolicy.SHORTCUT_ANDROID_AUTO.equals(FocusPolicy.shortcutForAction(aaAct)));
         check("startup window still guards immediate post-connect AVRCP bounce at +2 s",
-                p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 10_000L));
+                p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 10_000L));
         check("after 8 s startup window, passenger phone Bluetooth streaming is allowed while AA stays connected",
-                !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 8000L + FocusPolicy.CONNECT_WINDOW_MS));
+                !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, true, 8000L + FocusPolicy.CONNECT_WINDOW_MS));
+        check("after 8 s startup window, same-phone AVRCP focus steal is STILL blocked while AA stays connected",
+                p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 8000L + FocusPolicy.CONNECT_WINDOW_MS));
         check("duplicate connecting signal while AA is already up does NOT re-block passenger BT Audio",
                 !p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connecting", 30_000L)
-                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 30_500L));
+                        && !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, true, 30_500L));
 
         // 7. FM/AM/SiriusXM Radio preservation: never hijack Radio even if BT focus was preempted earlier
         p = new FocusPolicy();
@@ -201,6 +204,8 @@ public final class FocusPolicyTest {
 
         // 8. Disconnect resets state so a later reconnect gets a fresh startup handoff
         p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "disconnected", 40_000L);
+        check("after disconnect, BT Audio is allowed normally",
+                !p.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 41_000L));
         check("reconnect after disconnect gets a fresh startup window",
                 p.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 50_000L)
                         && p.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 50_400L)
@@ -216,9 +221,9 @@ public final class FocusPolicyTest {
         check("initial reclaimPending cleared once AA is already in foreground (Mode 116)",
                 !cb.hasPendingReclaim());
         check("cold-boot window still blocks delayed BTAudioStatusReceiver focus hijack at +24 s",
-                cb.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 52_000L));
+                cb.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 52_000L));
         check("cold-boot window still suppresses MusicService self-launch of MusicActivityNew at +24 s",
-                cb.shouldBlockBtActivityLaunch(FocusPolicy.PKG_BTAUDIO, 52_000L));
+                cb.shouldBlockBtActivityLaunch(FocusPolicy.PKG_BTAUDIO, false, 52_000L));
         check("armColdBootHijackReclaim re-arms one-shot reclaim to snap Mode 54 back to 116",
                 cb.armColdBootHijackReclaim(52_000L) && cb.hasPendingReclaim());
         check("armColdBootHijackReclaim is strictly one-shot per session",
@@ -226,8 +231,10 @@ public final class FocusPolicyTest {
         check("re-armed cold-boot reclaim restores Android Auto from Mode 54",
                 cb.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, "com.daudio.app.launcher", 52_250L)
                         == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
-        check("after 35 s cold-boot window expires, Bluetooth Audio is allowed normally",
-                !cb.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 28_000L + FocusPolicy.COLD_BOOT_CONNECT_WINDOW_MS));
+        check("after 35 s cold-boot window expires, passenger Bluetooth Audio is allowed normally",
+                !cb.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, true, 28_000L + FocusPolicy.COLD_BOOT_CONNECT_WINDOW_MS));
+        check("after 35 s cold-boot window expires, same-phone AVRCP steal is still blocked",
+                cb.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 28_000L + FocusPolicy.COLD_BOOT_CONNECT_WINDOW_MS));
 
         // 9b. Cross-process :Activity -> MusicService driver_bt override during cold-boot window:
         FocusPolicy cbDriver = new FocusPolicy();
@@ -235,7 +242,7 @@ public final class FocusPolicyTest {
         cbDriver.observeMode(FocusPolicy.MODE_ANDROID_AUTO);
         check("cross-process driver_bt sync immediately ends 35 s cold-boot window in MusicService",
                 !cbDriver.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "driver_bt", 18_000L, false)
-                        && !cbDriver.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 18_050L)
+                        && !cbDriver.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 18_050L)
                         && !cbDriver.armColdBootHijackReclaim(18_050L));
 
         // 10. Warm-uptime (>75 s) connect after Driver Entry / quick-stop (e.g. sensor_source.init at 95.1 s,
@@ -245,13 +252,84 @@ public final class FocusPolicyTest {
                 warm.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 95_132L, true));
         warm.observeMode(FocusPolicy.MODE_ANDROID_AUTO);
         check("warm-uptime delayed AVRCP Mode 54 yank at +25.3 s is blocked and re-arms one-shot reclaim",
-                warm.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 120_441L)
+                warm.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 120_441L)
                         && warm.armColdBootHijackReclaim(120_441L)
                         && warm.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, "com.daudio.app.launcher", 120_700L)
                                 == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
         check("warm-uptime driver manual BT Audio tap still immediately cancels remaining 35 s window",
                 warm.onBtScreenOpened(FocusPolicy.MODE_BT_AUDIO, false, FocusPolicy.PKG_BTAUDIO, 125_000L)
-                        && !warm.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, 125_050L));
+                        && !warm.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 125_050L));
+
+        // 10b. Mid-session same-phone AVRCP guard (2026-12-22 Drive 1 repro: YouTube Music -> Castbox
+        //      inside AA at +89.4 s, 46 s after the 35 s startup window expired):
+        FocusPolicy mid = new FocusPolicy();
+        String driverPhone = "0C:C4:13:4C:B9:E4";
+        String passengerPhone = "AA:BB:CC:DD:EE:FF";
+        mid.setProjectionBtAddr(FocusPolicy.SOURCE_ANDROID_AUTO, driverPhone);
+        mid.onProjectionEvent(FocusPolicy.SOURCE_ANDROID_AUTO, "connected", 8_400L, true);
+        mid.observeMode(FocusPolicy.MODE_ANDROID_AUTO, 17_300L);
+        check("BT MAC normalization rejects zero/broadcast/malformed strings",
+                driverPhone.equals(FocusPolicy.normalizeBtMac(" 0c:c4:13:4c:b9:e4 "))
+                        && "".equals(FocusPolicy.normalizeBtMac("00:00:00:00:00:00"))
+                        && "".equals(FocusPolicy.normalizeBtMac("FF:FF:FF:FF:FF:FF"))
+                        && "".equals(FocusPolicy.normalizeBtMac("not-a-mac")));
+        check("same phone playing over BT is NOT treated as other phone (even if passenger is paired on A2DP2)",
+                !FocusPolicy.isOtherPhoneBtAudioActive(
+                        FocusPolicy.SOURCE_ANDROID_AUTO, driverPhone, "", driverPhone, driverPhone, passengerPhone, true));
+        check("passenger phone playing over BT IS treated as other phone",
+                FocusPolicy.isOtherPhoneBtAudioActive(
+                        FocusPolicy.SOURCE_ANDROID_AUTO, driverPhone, "", passengerPhone, driverPhone, passengerPhone, true));
+        check("single phone on A2DP1 matching AA phone is same phone",
+                !FocusPolicy.isOtherPhoneBtAudioActive(
+                        FocusPolicy.SOURCE_ANDROID_AUTO, driverPhone, "", "", driverPhone, "", false));
+        check("second phone on A2DP2 when playing addr unknown is treated as other phone",
+                FocusPolicy.isOtherPhoneBtAudioActive(
+                        FocusPolicy.SOURCE_ANDROID_AUTO, driverPhone, "", "", driverPhone, passengerPhone, false));
+        // At +89.4 s (past 35 s window): same-phone AutoTransForm hijack is blocked!
+        check("mid-session same-phone AVRCP steal at +89.4 s is blocked",
+                mid.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 89_400L)
+                        && mid.shouldBlockBtActivityLaunch(FocusPolicy.PKG_BTAUDIO, false, 89_400L));
+        check("mid-session HFP voice call / ring streams are still never blocked",
+                !mid.shouldBlockBtAudioFocus(FocusPolicy.STREAM_VOICE_CALL, FocusPolicy.MODE_BT_AUDIO, false, 89_400L)
+                        && !mid.shouldBlockBtAudioFocus(FocusPolicy.STREAM_RING, 0, false, 89_400L));
+        // If blocking prevented Mode 54 (Mode is still 116), mid-session reclaim no-ops cleanly:
+        check("mid-session reclaim arms once and no-ops when Mode 116 held",
+                mid.armMidSessionHijackReclaim(89_400L)
+                        && mid.decideReclaim(false, true, FocusPolicy.MODE_ANDROID_AUTO, 23, false, "com.google.android.projection.sink", 89_650L)
+                                == FocusPolicy.ACTION_NONE);
+        check("mid-session reclaim respects 5 s cooldown",
+                !mid.armMidSessionHijackReclaim(91_000L));
+        // If AutoTransForm already flipped ModeManager to 54 before MusicService ran, reclaim snaps back to AA:
+        check("after cooldown, mid-session hijack reclaim snaps Mode 54 back to AA",
+                mid.armMidSessionHijackReclaim(95_000L)
+                        && mid.decideReclaim(false, true, FocusPolicy.MODE_BT_AUDIO, FocusPolicy.MICOM_BT_AUDIO, false, "com.google.android.projection.sink", 95_250L)
+                                == FocusPolicy.ACTION_RECLAIM_ANDROID_AUTO);
+        // Driver explicitly taps Bluetooth Audio from Launcher / Media menu mid-drive:
+        check("mid-session explicit driver BT Audio open unblocks same-phone BT immediately",
+                mid.onBtScreenOpened(FocusPolicy.MODE_ANDROID_AUTO, false, FocusPolicy.PKG_BTAUDIO, 120_000L)
+                        && !mid.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 120_100L));
+        // Brief Mode 116 observation 100 ms after driver tap does NOT prematurely clear driver pick:
+        mid.observeMode(FocusPolicy.MODE_ANDROID_AUTO, 120_100L);
+        check("driver BT selection survives transient Mode 116 during 2.5 s settle",
+                !mid.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 120_200L));
+        // Mode 54 is observed while listening to BT Audio, then driver returns to AA (Mode 116):
+        mid.observeMode(FocusPolicy.MODE_BT_AUDIO, 121_000L);
+        check("BT Audio stays unblocked while driver remains in Mode 54",
+                !mid.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 150_000L));
+        mid.observeMode(FocusPolicy.MODE_ANDROID_AUTO, 180_000L);
+        check("returning to Android Auto (Mode 116) automatically re-arms mid-session same-phone guard",
+                mid.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 185_000L));
+        // Late-spawned HKMC_BtAudio catches up via syncLiveProjectionState:
+        FocusPolicy late = new FocusPolicy();
+        late.syncLiveProjectionState(false, true, FocusPolicy.MODE_ANDROID_AUTO, 200_000L);
+        check("late-spawned HKMC_BtAudio syncs live AA state and blocks same-phone hijack",
+                late.hasConnectedProjection()
+                        && late.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 200_100L)
+                        && !late.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, true, 200_100L));
+        late.syncLiveProjectionState(false, false, FocusPolicy.MODE_NONE, 250_000L);
+        check("syncLiveProjectionState clears guard once AA disconnects",
+                !late.hasConnectedProjection()
+                        && !late.shouldBlockBtAudioFocus(3, FocusPolicy.MODE_BT_AUDIO, false, 250_100L));
 
         // 11. ParkSession cold-boot SoftAP-after-Bluetooth fallback (Drive 1 2026-12-15 06:41 repro):
         check("Apple vendor ID 76 rejected as Apple device",

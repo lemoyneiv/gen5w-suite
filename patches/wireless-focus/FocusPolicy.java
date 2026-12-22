@@ -1,23 +1,28 @@
 package hmgapi.mods.wireless;
 
 /**
- * Pure Java startup focus policy between Bluetooth Audio
+ * Pure Java focus policy between Bluetooth Audio
  * ({@code com.daudio.av.app.btaudio.ui}, ModeType 54, MICOM audio mode 14) and
  * Phone Projection (CarPlay ModeType 115, Android Auto ModeType 116).
  *
- * Scope is strictly bounded to the projection startup / connect handoff:
+ * Covers both startup/connect races and mid-session same-phone AVRCP hijacks:
  *  - While wireless projection is shaking hands ("connecting", up to 15 s) and
- *    during a short settling window right after session start ("connected", up
- *    to 8 s), Bluetooth Audio media focus requests and self-UI launches are
- *    declined so an automatic A2DP/AVRCP resume at boot cannot steal focus.
- *  - Once projection reaches the foreground, after the one-shot startup reclaim
- *    fires, or once the 8 s startup window expires, Bluetooth Audio is never
- *    blocked or overridden: opening Bluetooth Audio from the media menu or
- *    streaming from a passenger's phone works normally throughout the session.
+ *    during the post-connect startup window ("connected", up to 8 s or 35 s),
+ *    Bluetooth Audio media focus requests and self-UI launches are declined so
+ *    an automatic A2DP/AVRCP resume at boot cannot steal focus.
+ *  - Throughout an active projection session, Bluetooth Audio media focus
+ *    requests and self-launches from the same projected phone (e.g. Gen5W's
+ *    {@code MobisAvrcpControllerService} AutoTransForm firing when switching
+ *    between Android Auto media apps such as YouTube Music -> Castbox) are
+ *    also declined, while immediately allowing:
+ *      1. A second/passenger phone streaming over Bluetooth Audio (detected
+ *         via {@code IPPManager} BT addresses / dual-phone status), and
+ *      2. Explicit driver selection of Bluetooth Audio from the Launcher or
+ *         Media menu ({@code Activity.onResume}/{@code onNewIntent}), which
+ *         stays unblocked until the driver returns to CarPlay / Android Auto.
  *  - HFP voice-call and ring streams are never blocked.
- *  - Startup reclaim never hijacks non-Bluetooth sources (FM/AM/SiriusXM/USB)
- *    and defers while any reverse, driving rear-view, or surround-view camera
- *    is active.
+ *  - Reclaims never hijack non-Bluetooth sources (FM/AM/SiriusXM/USB) and
+ *    defer while any reverse, driving rear-view, or surround-view camera is up.
  */
 public final class FocusPolicy {
     public static final int SOURCE_NONE = 0;
@@ -52,10 +57,16 @@ public final class FocusPolicy {
      * firing 20-30 s after early projection connect) cannot hijack Mode 54.
      */
     public static final long COLD_BOOT_CONNECT_WINDOW_MS = 35_000L;
-    /** Hard ceiling on camera-deferred startup reclaim (e.g. long reverse maneuver). */
+    /** Hard ceiling on camera-deferred reclaim (e.g. long reverse maneuver). */
     public static final long MAX_CAMERA_DEFER_MS = 60_000L;
     /** Expiry for a handshake-only BT pick if the projection session never reaches connected. */
     public static final long UNCONNECTED_LATCH_EXPIRY_MS = 60_000L;
+    /** Short window for a mid-session same-phone hijack snap-back reclaim. */
+    public static final long MID_SESSION_RECLAIM_WINDOW_MS = 5_000L;
+    /** Cooldown between mid-session hijack reclaims so a stuck mode cannot loop. */
+    public static final long MID_SESSION_RECLAIM_COOLDOWN_MS = 5_000L;
+    /** Grace period after explicit driver BT selection before projection mode clears it. */
+    public static final long BT_USER_SELECT_SETTLE_MS = 2_500L;
 
     public static final String PKG_BTAUDIO = "com.daudio.av.app.btaudio.ui";
     public static final String SHORTCUT_CARPLAY = "com.hkmc.intent.action.DIPO_CUSTOM_SHORTCUT";
@@ -78,6 +89,9 @@ public final class FocusPolicy {
     private long connectingUntil;
     private long connectStartedAt;
     private long connectWindowUntil;
+    private long reclaimArmedAt;
+    private long reclaimDeadline;
+    private long lastMidSessionReclaimAt;
     private boolean coldBootWindow;
     private boolean coldBootReclaimRearmed;
     private boolean reclaimPending;
@@ -88,8 +102,13 @@ public final class FocusPolicy {
     private boolean aaConnected;
     private boolean cpDriverPickedBt;
     private boolean aaDriverPickedBt;
+    private boolean btUserSelected;
+    private long btUserSelectedAtMs;
+    private boolean sawBtModeSinceSelect;
     private long cpLastConnectingAt;
     private long aaLastConnectingAt;
+    private String aaBroadcastAddr = "";
+    private String cpBroadcastAddr = "";
 
     public static int parseSource(String s) {
         if ("cp".equals(s)) return SOURCE_CARPLAY;
@@ -118,8 +137,122 @@ public final class FocusPolicy {
         return false;
     }
 
+    /** Normalizes a Bluetooth MAC to uppercase {@code XX:XX:XX:XX:XX:XX}, or {@code ""} if invalid/zero. */
+    public static String normalizeBtMac(String addr) {
+        if (addr == null) return "";
+        String s = addr.trim().toUpperCase(java.util.Locale.US);
+        if (s.length() != 17) return "";
+        for (int i = 0; i < 17; i++) {
+            char c = s.charAt(i);
+            if ((i % 3) == 2) {
+                if (c != ':') return "";
+            } else {
+                boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+                if (!hex) return "";
+            }
+        }
+        if ("00:00:00:00:00:00".equals(s) || "FF:FF:FF:FF:FF:FF".equals(s)) return "";
+        return s;
+    }
+
+    /**
+     * Determines whether Bluetooth Audio belongs to a different (passenger) phone
+     * than the currently projected CarPlay / Android Auto phone.
+     *
+     * When both {@code playingBtAddr} and the projected phone's MAC are known,
+     * compares them directly so a dual-phone car still blocks AVRCP steals from
+     * the projected phone itself while allowing the passenger phone immediately.
+     */
+    public static boolean isOtherPhoneBtAudioActive(
+            int activeSource,
+            String aaBtAddr,
+            String cpBtAddr,
+            String playingBtAddr,
+            String a2dp1Addr,
+            String a2dp2Addr,
+            boolean btConnectWithOther) {
+        String aa = normalizeBtMac(aaBtAddr);
+        String cp = normalizeBtMac(cpBtAddr);
+        String playing = normalizeBtMac(playingBtAddr);
+        String a1 = normalizeBtMac(a2dp1Addr);
+        String a2 = normalizeBtMac(a2dp2Addr);
+
+        String proj;
+        if (activeSource == SOURCE_ANDROID_AUTO) {
+            proj = !aa.isEmpty() ? aa : cp;
+        } else {
+            proj = !cp.isEmpty() ? cp : aa;
+        }
+
+        if (!playing.isEmpty() && !proj.isEmpty()) {
+            return !playing.equals(proj);
+        }
+        if (btConnectWithOther) {
+            return true;
+        }
+        if (!proj.isEmpty()) {
+            if (!a1.isEmpty() && !a1.equals(proj)) return true;
+            if (!a2.isEmpty() && !a2.equals(proj)) return true;
+        }
+        return false;
+    }
+
     public synchronized int activeSource() {
         return activeSource;
+    }
+
+    public synchronized boolean hasConnectedProjection() {
+        return cpConnected || aaConnected;
+    }
+
+    public synchronized boolean isSourceConnected(int source) {
+        return source == SOURCE_CARPLAY ? cpConnected : source == SOURCE_ANDROID_AUTO && aaConnected;
+    }
+
+    public synchronized boolean isBtUserSelected() {
+        return btUserSelected || isDriverPickedBt(activeSource);
+    }
+
+    public synchronized void setProjectionBtAddr(int source, String addr) {
+        String norm = normalizeBtMac(addr);
+        if (source == SOURCE_ANDROID_AUTO) aaBroadcastAddr = norm;
+        else if (source == SOURCE_CARPLAY) cpBroadcastAddr = norm;
+    }
+
+    public synchronized String projectionBtAddr(int source) {
+        if (source == SOURCE_ANDROID_AUTO) return aaBroadcastAddr;
+        if (source == SOURCE_CARPLAY) return cpBroadcastAddr;
+        return "";
+    }
+
+    /**
+     * Synchronizes live CarPlay / Android Auto connection state and ModeManager mode
+     * inside {@code HKMC_BtAudio} in case {@code HKMC_BtAudio} (or {@code :Activity})
+     * spawned after the initial {@code PROJECTION_FOCUS} broadcast or missed a mode
+     * transition back to projection.
+     */
+    public synchronized void syncLiveProjectionState(boolean liveCp, boolean liveAa, int currentMode, long nowMs) {
+        if (liveCp && !cpConnected) {
+            cpConnected = true;
+            if (activeSource == SOURCE_NONE) activeSource = SOURCE_CARPLAY;
+        } else if (!liveCp && cpConnected && nowMs >= connectWindowUntil) {
+            cpConnected = false;
+            cpBroadcastAddr = "";
+            if (activeSource == SOURCE_CARPLAY) activeSource = otherConnectedSource();
+        }
+        if (liveAa && !aaConnected) {
+            aaConnected = true;
+            if (activeSource == SOURCE_NONE) activeSource = SOURCE_ANDROID_AUTO;
+        } else if (!liveAa && aaConnected && nowMs >= connectWindowUntil) {
+            aaConnected = false;
+            aaBroadcastAddr = "";
+            if (activeSource == SOURCE_ANDROID_AUTO) activeSource = otherConnectedSource();
+        }
+        if (!cpConnected && !aaConnected && nowMs >= connectingUntil) {
+            activeSource = SOURCE_NONE;
+            clearBtUserSelected();
+        }
+        observeMode(currentMode, nowMs);
     }
 
     /**
@@ -139,6 +272,9 @@ public final class FocusPolicy {
             if (target != SOURCE_NONE) {
                 setDriverPickedBt(target, true);
             }
+            btUserSelected = true;
+            btUserSelectedAtMs = Math.max(1L, nowMs);
+            sawBtModeSinceSelect = false;
             if (inStartupWindow(nowMs) || reclaimPending) {
                 clearStartupWindow();
             }
@@ -155,6 +291,7 @@ public final class FocusPolicy {
             activeSource = source;
             connectingUntil = nowMs + CONNECTING_LEASE_MS;
             sawProjectionForeground = false;
+            clearBtUserSelected();
             return true;
         }
         if ("connected".equals(state)) {
@@ -162,6 +299,8 @@ public final class FocusPolicy {
             expireUnconnectedLatch(source, nowMs);
             setSourceConnected(source, true);
             if (isDriverPickedBt(source)) {
+                btUserSelected = true;
+                if (btUserSelectedAtMs <= 0L) btUserSelectedAtMs = Math.max(1L, nowMs);
                 if (activeSource == source) clearStartupWindow();
                 return false;
             }
@@ -172,24 +311,36 @@ public final class FocusPolicy {
             coldBootReclaimRearmed = false;
             connectWindowUntil = nowMs + (coldBoot ? COLD_BOOT_CONNECT_WINDOW_MS : CONNECT_WINDOW_MS);
             reclaimPending = true;
+            reclaimArmedAt = nowMs;
+            reclaimDeadline = connectWindowUntil;
+            lastMidSessionReclaimAt = 0L;
             cameraDeferring = false;
             sawProjectionForeground = false;
+            clearBtUserSelected();
             return true;
         }
         if ("aborted".equals(state)) {
             setDriverPickedBt(source, false);
+            setProjectionBtAddr(source, "");
             if (activeSource == source && !isSourceConnected(source)) {
                 clearStartupWindow();
                 activeSource = otherConnectedSource();
+            }
+            if (activeSource == SOURCE_NONE) {
+                clearBtUserSelected();
             }
             return false;
         }
         if ("disconnected".equals(state)) {
             setDriverPickedBt(source, false);
             setSourceConnected(source, false);
+            setProjectionBtAddr(source, "");
             if (activeSource == source) {
                 clearStartupWindow();
                 activeSource = otherConnectedSource();
+            }
+            if (activeSource == SOURCE_NONE) {
+                clearBtUserSelected();
             }
             return false;
         }
@@ -206,11 +357,39 @@ public final class FocusPolicy {
         if (!coldBootWindow || !inStartupWindow(nowMs) || activeSource == SOURCE_NONE || coldBootReclaimRearmed) {
             return false;
         }
-        if (isDriverPickedBt(activeSource)) {
+        if (btUserSelected || isDriverPickedBt(activeSource)) {
             return false;
         }
         coldBootReclaimRearmed = true;
         reclaimPending = true;
+        cameraDeferring = false;
+        reclaimArmedAt = nowMs;
+        reclaimDeadline = connectWindowUntil;
+        return true;
+    }
+
+    /**
+     * Rate-limited mid-session snap-back reclaim in case an external service
+     * (e.g. MobisAvrcpControllerService AutoTransForm) flipped ModeManager to
+     * Mode 54 before {@code HKMC_BtAudio}'s blocked {@code requestAudioFocus}
+     * ran. No-ops cleanly inside {@link #decideReclaim} if projection kept Mode
+     * 115/116.
+     */
+    public synchronized boolean armMidSessionHijackReclaim(long nowMs) {
+        if (inStartupWindow(nowMs) || activeSource == SOURCE_NONE || !(cpConnected || aaConnected)) {
+            return false;
+        }
+        if (btUserSelected || isDriverPickedBt(activeSource)) {
+            return false;
+        }
+        if (lastMidSessionReclaimAt > 0L && nowMs - lastMidSessionReclaimAt < MID_SESSION_RECLAIM_COOLDOWN_MS) {
+            return false;
+        }
+        lastMidSessionReclaimAt = nowMs;
+        reclaimPending = true;
+        cameraDeferring = false;
+        reclaimArmedAt = nowMs;
+        reclaimDeadline = nowMs + MID_SESSION_RECLAIM_WINDOW_MS;
         return true;
     }
 
@@ -225,35 +404,52 @@ public final class FocusPolicy {
 
     /** Updates foreground tracking when ModeManager reports the current mode. */
     public synchronized void observeMode(int currentMode) {
-        if ((activeSource == SOURCE_CARPLAY && currentMode == MODE_CARPLAY)
-                || (activeSource == SOURCE_ANDROID_AUTO && currentMode == MODE_ANDROID_AUTO)) {
+        observeMode(currentMode, 0L);
+    }
+
+    public synchronized void observeMode(int currentMode, long nowMs) {
+        if (currentMode == MODE_BT_AUDIO && btUserSelected) {
+            sawBtModeSinceSelect = true;
+        }
+        boolean inProjectionMode = (currentMode == MODE_CARPLAY && (activeSource == SOURCE_CARPLAY || cpConnected))
+                || (currentMode == MODE_ANDROID_AUTO && (activeSource == SOURCE_ANDROID_AUTO || aaConnected));
+        if (inProjectionMode) {
             sawProjectionForeground = true;
             reclaimPending = false;
             cameraDeferring = false;
+            reclaimDeadline = 0L;
+            if (btUserSelected && (sawBtModeSinceSelect
+                    || (nowMs > 0L && btUserSelectedAtMs > 0L && nowMs - btUserSelectedAtMs >= BT_USER_SELECT_SETTLE_MS))) {
+                clearBtUserSelected();
+                if (currentMode == MODE_CARPLAY) setDriverPickedBt(SOURCE_CARPLAY, false);
+                if (currentMode == MODE_ANDROID_AUTO) setDriverPickedBt(SOURCE_ANDROID_AUTO, false);
+            }
         }
     }
 
     /**
      * Called before Bluetooth Audio's own Activity resumes (or receives a new
      * launch intent). Self-launches from inside HKMC_BtAudio are blocked during
-     * the startup window, so an Activity opening while no camera view is active
-     * means the driver chose Bluetooth Audio (including during the wireless
-     * handshake, within the 8 s post-connect window, or after reversing out of a
-     * driveway). Latches that choice for the active projection source until
-     * {@code disconnected}/{@code aborted} (or {@link #UNCONNECTED_LATCH_EXPIRY_MS}
-     * if the handshake never reaches {@code connected}), ends the startup window,
-     * and clears any pending reclaim immediately so MusicActivity's own
-     * requestAudioFocus succeeds on the first tap and isn't undone when
-     * {@code connected} arrives.
+     * startup and same-phone projection, so an Activity opening while no camera
+     * view is active means the driver explicitly chose Bluetooth Audio. Latches
+     * that choice (across handshake/startup and mid-session until the driver
+     * returns to CarPlay/Android Auto or disconnects), ends any startup window,
+     * and cancels any pending reclaim immediately.
      *
-     * @return true if an active startup window or pending reclaim was ended
+     * @return true if an active startup window, pending reclaim, or connected
+     *         projection guard was yielded for the driver's BT Audio open
      */
     public synchronized boolean onBtScreenOpened(int currentMode, boolean pgsCameraActive,
                                                  String topPackage, long nowMs) {
-        observeMode(currentMode);
+        observeMode(currentMode, nowMs);
         if (!isCameraActive(pgsCameraActive, topPackage)
-                && (inStartupWindow(nowMs) || reclaimPending)) {
-            setDriverPickedBt(activeSource, true);
+                && (inStartupWindow(nowMs) || reclaimPending || cpConnected || aaConnected)) {
+            if (activeSource != SOURCE_NONE) {
+                setDriverPickedBt(activeSource, true);
+            }
+            btUserSelected = true;
+            btUserSelectedAtMs = Math.max(1L, nowMs);
+            sawBtModeSinceSelect = (currentMode == MODE_BT_AUDIO);
             clearStartupWindow();
             return true;
         }
@@ -269,34 +465,55 @@ public final class FocusPolicy {
     }
 
     /**
-     * Declines Bluetooth Audio media focus requests strictly during the bounded
-     * startup/connect window. Mid-session requests (driver switching to BT Audio
-     * or a passenger phone streaming over Bluetooth) are never blocked.
+     * Declines Bluetooth Audio media focus requests during the startup/connect
+     * window AND mid-session when only the projected phone itself is active on
+     * Bluetooth Audio (preventing AutoTransForm / AVRCP focus steals on AA app
+     * switches), while immediately allowing passenger dual-phone A2DP or
+     * explicit driver Bluetooth Audio selection.
      */
     public synchronized boolean shouldBlockBtAudioFocus(int streamType, int mode, long nowMs) {
-        if (streamType == STREAM_VOICE_CALL || streamType == STREAM_RING) return false;
-        if (mode != 0 && mode != MODE_BT_AUDIO) return false;
-        return inStartupWindow(nowMs);
+        return shouldBlockBtAudioFocus(streamType, mode, false, nowMs);
     }
 
-    /** Suppresses HKMC_BtAudio self-launching its UI strictly during startup/connect. */
+    public synchronized boolean shouldBlockBtAudioFocus(
+            int streamType, int mode, boolean otherPhoneBtActive, long nowMs) {
+        if (streamType == STREAM_VOICE_CALL || streamType == STREAM_RING) return false;
+        if (mode != 0 && mode != MODE_BT_AUDIO) return false;
+        if (btUserSelected || isDriverPickedBt(activeSource)) return false;
+        if (inStartupWindow(nowMs)) return true;
+        return (cpConnected || aaConnected) && !otherPhoneBtActive;
+    }
+
+    /** Suppresses HKMC_BtAudio self-launching its UI during startup or same-phone projection. */
     public synchronized boolean shouldBlockBtActivityLaunch(String targetPackage, long nowMs) {
-        return PKG_BTAUDIO.equals(targetPackage) && inStartupWindow(nowMs);
+        return shouldBlockBtActivityLaunch(targetPackage, false, nowMs);
+    }
+
+    public synchronized boolean shouldBlockBtActivityLaunch(
+            String targetPackage, boolean otherPhoneBtActive, long nowMs) {
+        if (!PKG_BTAUDIO.equals(targetPackage)) return false;
+        if (btUserSelected || isDriverPickedBt(activeSource)) return false;
+        if (inStartupWindow(nowMs)) return true;
+        return (cpConnected || aaConnected) && !otherPhoneBtActive;
     }
 
     /**
-     * Evaluates whether a newly connected projection session should reclaim focus
-     * from Bluetooth Audio once during the startup window.
+     * Evaluates whether a newly connected (or mid-session hijacked) projection
+     * session should reclaim focus from Bluetooth Audio.
      */
     public synchronized int decideReclaim(boolean liveCp, boolean liveAa,
                                           int currentMode, int micomAudioMode,
                                           boolean pgsCameraActive, String topPackage,
                                           long nowMs) {
-        observeMode(currentMode);
-        long deadline = cameraDeferring ? connectStartedAt + MAX_CAMERA_DEFER_MS : connectWindowUntil;
-        if (!reclaimPending || activeSource == SOURCE_NONE || nowMs >= deadline) {
+        observeMode(currentMode, nowMs);
+        long baseDeadline = Math.max(connectWindowUntil, reclaimDeadline);
+        long armedBase = reclaimArmedAt > 0L ? reclaimArmedAt : connectStartedAt;
+        long deadline = cameraDeferring ? armedBase + MAX_CAMERA_DEFER_MS : baseDeadline;
+        if (!reclaimPending || activeSource == SOURCE_NONE
+                || btUserSelected || isDriverPickedBt(activeSource) || nowMs >= deadline) {
             reclaimPending = false;
             cameraDeferring = false;
+            reclaimDeadline = 0L;
             return ACTION_NONE;
         }
         boolean live = (activeSource == SOURCE_CARPLAY && liveCp)
@@ -315,15 +532,12 @@ public final class FocusPolicy {
 
         reclaimPending = false;
         cameraDeferring = false;
+        reclaimDeadline = 0L;
         preemptedBtFocus = false;
         if (!btHolding) {
             return ACTION_NONE;
         }
         return activeSource == SOURCE_CARPLAY ? ACTION_RECLAIM_CARPLAY : ACTION_RECLAIM_ANDROID_AUTO;
-    }
-
-    private boolean isSourceConnected(int source) {
-        return source == SOURCE_CARPLAY ? cpConnected : source == SOURCE_ANDROID_AUTO && aaConnected;
     }
 
     private void setSourceConnected(int source, boolean connected) {
@@ -353,6 +567,7 @@ public final class FocusPolicy {
         if (!isSourceConnected(source) && isDriverPickedBt(source)
                 && nowMs - lastConnectingAt(source) >= UNCONNECTED_LATCH_EXPIRY_MS) {
             setDriverPickedBt(source, false);
+            clearBtUserSelected();
         }
     }
 
@@ -362,10 +577,18 @@ public final class FocusPolicy {
         return SOURCE_NONE;
     }
 
+    private void clearBtUserSelected() {
+        btUserSelected = false;
+        btUserSelectedAtMs = 0L;
+        sawBtModeSinceSelect = false;
+    }
+
     private void clearStartupWindow() {
         connectingUntil = 0L;
         connectStartedAt = 0L;
         connectWindowUntil = 0L;
+        reclaimArmedAt = 0L;
+        reclaimDeadline = 0L;
         coldBootWindow = false;
         coldBootReclaimRearmed = false;
         reclaimPending = false;
