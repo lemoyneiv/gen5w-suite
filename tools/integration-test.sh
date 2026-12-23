@@ -170,7 +170,7 @@ do
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/adb/mod.json")"
     check "$P: egmp-aa-ev version 0.8.4" "0.8.4" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/egmp-aa-ev/mod.json")"
-    check "$P: hmgapi-comfort version 1.2.2" "1.2.2" \
+    check "$P: hmgapi-comfort version 1.2.3" "1.2.3" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/hmgapi-comfort/mod.json")"
     check "$P: synesthesia version 0.9.4" "0.9.4" \
         "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$R/data/hmgapi/mods/synesthesia/mod.json")"
